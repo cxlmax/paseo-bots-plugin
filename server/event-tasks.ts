@@ -1,4 +1,5 @@
 import type { MailTarget } from "./mail-attachments.ts";
+import type { DispatchBinding } from "./dispatch-memory.ts";
 import type { PaseoAgentConfig } from "@getpaseo/client";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readdir, rm, stat } from "node:fs/promises";
@@ -18,7 +19,7 @@ const snapshotLifetime = 7 * 24 * 60 * 60_000;
 type ExternalEvent = { key: string; context: string };
 export const EVENT_RUN_KEY = "personal-assistants.event-run";
 type EventTurnOutcome = { turnId: string; result: "completed" | "failed"; failure?: string };
-type Dispatch = { title: string; sourceUrl?: string };
+type Dispatch = { title: string; sourceUrl?: string; memory?: DispatchBinding };
 export type EventRun = {
   id: string; botId: string; chatId?: string;
   prompt: string; messageId: string; createdAt: string;
@@ -104,6 +105,11 @@ export function createEventTasks(root: string, onActivityChange?: () => void) {
       return id;
     }),
     discardDispatches: (botId: string) => mutate((state) => discardDispatches(state, botId)),
+    refreshDispatch: (id: string, key: string, grants: unknown) => updateRun(id, run => {
+      if (run.result || run.dispatch?.memory?.key !== key) return false;
+      run.dispatch.memory.grants = grants;
+      return true;
+    }),
     hasExternal: async () => (await read()).tasks.some(({ trigger }) => isHttp(trigger)),
     list: async (botId: string) => (await read()).tasks.filter((task) => task.botId === botId).map(publicTask),
     get: async (botId: string, id: string, revision?: number) => publicTask(owned(await read(), botId, id, revision)),
@@ -325,6 +331,7 @@ export function createEventTasks(root: string, onActivityChange?: () => void) {
       }
       const observed = run.turnOutcomes?.find((outcome) => outcome.turnId === turnId);
       run.phase = "finished";
+      if (run.dispatch) delete run.dispatch.memory;
       run.result = run.permission ? "permission" : observed?.result ?? result;
       delete run.turnOutcomes;
       if (turnId) run.turnId = turnId;

@@ -1,5 +1,5 @@
 import { useSidebarComposer } from "./sidebar-host";
-import { TeamAvatar, TeamEditor, TeamMenu, TeamStop, useSidebarTeams, type TeamTile } from "./teams";
+import { TeamAvatar, TeamEditor, TeamMenu, TeamStop, teamBots, useSidebarTeams, type TeamTile } from "./teams";
 import { TEAM, type Team } from "../shared/teams";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from "react";
 import { useAgent, useAgents, useHosts, type AgentRef, type PluginComposer, type PluginSidebarItemProps } from "@getpaseo/plugin/client";
@@ -338,7 +338,7 @@ export function AssistantSidebar({ theme, composerClient, host, subscriptionHost
     const team = await teams.getTeam(tile);
     if (team && request === latestOpen.current) editTeam({ hostId: tile.hostId, team });
   }
-  const botsFor = (id: string) => (botList.data?.bots ?? []).filter(bot => (bot.hostId ?? host.id) === id);
+  const botsFor = (id: string) => teamBots(botList.data?.bots ?? [], id, host.id, hosts);
   function facesFor(team: TeamTile) {
     const roster = botsFor(team.hostId);
     return team.members.flatMap(id => roster.filter(bot => bot.id === id));
@@ -581,6 +581,7 @@ export function AssistantSidebar({ theme, composerClient, host, subscriptionHost
     </View>
     {teams.error && <ModalText theme={theme} color={theme.colors.statusDanger}>{teams.error}</ModalText>}
     {editor && <TeamEditor theme={theme} bots={botsFor(editor.hostId)} hostId={editor.hostId} team={editor.team}
+      navigate={agentId => openScreen({ screenId: "open-chat", params: { agentId, serverId: editor.hostId } })}
       addBot={addBot} open={id => openTeam(id, editor.hostId)} close={() => editTeam(undefined)} />}
     {archiveOpen && <Modal open title={t("archivedBots")} icon={<Icon name="Archive" size={20} color={theme.colors.foregroundMuted} />}
       onOpenChange={(open) => { if (!open) setArchiveOpen(false); }}>

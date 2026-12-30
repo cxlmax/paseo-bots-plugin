@@ -1,0 +1,27 @@
+[Unit]
+Description=Paseo Bots Knowledge Compiler replica
+After=network.target
+
+[Service]
+Type=simple
+User=paseo-kc
+Group=paseo-kc
+WorkingDirectory=/opt/paseo-kc
+StateDirectory=paseo-kc
+StateDirectoryMode=0700
+EnvironmentFile=/etc/paseo-kc/replica.env
+Environment=PYTHONNOUSERSITE=1
+ExecStart=/opt/paseo-kc/venv/bin/python -B -X utf8 /opt/paseo-kc/replica.py --port 8091 --data /var/lib/paseo-kc
+Restart=on-failure
+RestartSec=5
+UMask=0077
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

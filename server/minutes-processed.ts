@@ -38,7 +38,7 @@ export async function processedTranscript(options: {
       if ((!wav || source_path !== wav) && !job) continue;
       if (dirname(path) !== output || !path.endsWith(".md")) return;
       let { text, info } = await document(path);
-      if (info.mtimeMs < started || !text.startsWith("---\n")) return;
+      if (info.mtimeMs < started - 2000 || !text.startsWith("---\n")) return;
       const end = text.indexOf("\n---\n", 4);
       if (end < 0) return;
       const header = text.slice(0, end);
@@ -58,7 +58,8 @@ export async function processedTranscript(options: {
         try {
           await writeFile(temp, next, { flag: "wx", mode: info.mode & 0o777 });
           const current = await lstat(path);
-          if (signal.aborted || current.ino !== info.ino || current.ctimeMs !== info.ctimeMs) return false;
+          if (signal.aborted || current.ino !== info.ino || current.ctimeMs !== info.ctimeMs ||
+            (await document(path)).text !== text) return false;
           await rename(temp, path);
           info = await lstat(path);
           text = next;

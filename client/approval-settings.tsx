@@ -11,6 +11,7 @@ import { View } from "react-native";
 import { BotAgentSettings } from "./bot-agent-settings";
 import { useAssistantData, type AssistantData } from "./data";
 import { ConnectSettings } from "./connect";
+import { KnowledgeSettings } from "./knowledge-settings";
 import { Field, ModalText, Muted, row, wrapRow, SettingsTabs, ModalLoading } from "./ui";
 
 type GeneralValues = z.output<typeof approvalSettings.schema>;
@@ -164,6 +165,9 @@ function GeneralSettings({ theme, layout, host, data }: PluginSurfaceProps & { d
             onChange={(memoryExtractorModel) => edit({ memoryExtractorModel })} />
         </View>
       </SettingsCard>
+    </SettingsSection>
+    <SettingsSection title={t("knowledgeCompiler")}>
+      <KnowledgeSettings theme={theme} data={data} hostId={host.id} />
     </SettingsSection>
   </View>;
 }

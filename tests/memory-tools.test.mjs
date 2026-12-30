@@ -111,8 +111,10 @@ test("scheduled runs receive read-only bot_mem_* tools while interactive bots re
 
   const updated = await rpc({ op: "update", id: "primary", profile: { memoryEnabled: false } }, { paseo: {} });
   assert.equal(updated.bot.memoryEnabled, false);
-  const disabledReq = { ...interactiveReq, tools: [], appendSystemPrompt: [] };
+  const disabledReq = { ...interactiveReq, tools: [], appendSystemPrompt: ["host context", ...interactiveReq.appendSystemPrompt] };
   await openHook({ request: disabledReq }, { paseo: {} });
+  assert.equal(disabledReq.appendSystemPrompt[0], "host context");
+  assert.equal(disabledReq.appendSystemPrompt.filter(line => line.includes("a personal bot in Paseo")).length, 1);
   assert.ok(!disabledReq.tools.some((tool) => tool.name.startsWith("bot_mem_")));
   assert.ok(!disabledReq.appendSystemPrompt.join("\n").includes("回复简短直接"));
   const disabledScheduled = { ...scheduledReq, tools: [], appendSystemPrompt: [] };

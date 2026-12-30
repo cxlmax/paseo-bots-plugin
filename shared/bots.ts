@@ -62,7 +62,20 @@ export function scheduleAgentDefaults(config?: BotAgentConfig | null, override?:
 }
 
 export const delegationNote = z.string().trim().max(120).refine((value) => !/[\r\n]/.test(value));
+// MCP hosts may compile JSON Schema patterns without the Unicode flag.
+export const projectKey = z.string().trim().max(160).refine(value => /^[\p{L}\p{N}][\p{L}\p{N}_.-]{0,79}$/u.test(value));
+export const sharedScope = z.string().max(172).refine(value =>
+  /^(?:project|experience|personal|knowledge):[\p{L}\p{N}][\p{L}\p{N}_.-]{0,79}$/u.test(value));
+export const hostProfileFields = {
+  projectId: true, projectPath: true, preferredHostId: true, memoryScopes: true, concurrency: true,
+} as const;
 export const profile = z.object({
+  capabilities: z.array(z.string().trim().min(1).max(80)).max(32).optional(),
+  projectId: z.union([projectKey, z.literal("")]).optional(),
+  projectPath: z.string().trim().max(2048).optional(),
+  preferredHostId: z.string().trim().max(160).optional(),
+  memoryScopes: z.array(sharedScope).max(32).optional(),
+  concurrency: z.number().int().min(1).max(16).optional(),
   name, role: role.optional(), portrait: portrait.optional(), color: color.optional(), memoryEnabled: z.boolean().optional(),
   delegationNote: delegationNote.optional(), defaultMailboxId: z.uuid().nullable().optional(), agentConfig: botAgentConfig.nullable().optional(),
 });
@@ -85,6 +98,8 @@ export type MemoryHistoryItem = z.infer<typeof memoryHistoryItem>;
 
 export const memory = z.object({
   id,
+  eventId: z.string().max(256).optional(),
+  provenance: z.string().max(1024).optional(),
   uri: z.string().min(1).max(200),
   category: memoryCategory,
   l0: z.string().max(200),
@@ -122,7 +137,7 @@ const bot = profileResult.extend({
 });
 export const skillId = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(64);
 const skillDraft = z.object({ id: skillId, description: z.string().trim().min(1).max(1024), body: content, replace: id.optional() });
-export const botEdit = z.strictObject({ targetId: botId.optional(), profile: profile.omit({ memoryEnabled: true, defaultMailboxId: true }).partial(), replace: id.optional() });
+export const botEdit = z.strictObject({ targetId: botId.optional(), profile: profile.omit({ ...hostProfileFields, memoryEnabled: true, defaultMailboxId: true }).partial(), replace: id.optional() });
 export const skill = z.object({
   id: skillId, description: z.string(), body: z.string(), enabled: z.boolean(),
   source: z.enum(["bot", "user", "local", "github", "skills.sh"]),
@@ -189,6 +204,7 @@ export const memoryAction = z.discriminatedUnion("action", [
   }),
   memUpsertInput.omit({ uri: true, mode: true }).extend({
     action: z.literal("save"), category: memoryCategory.default("facts"),
+    requestId: z.uuid().optional(),
   }),
   memForgetInput.omit({ target: true }).extend({ action: z.literal("forget"), id }),
   memForgetInput.omit({ target: true, permanent: true }).extend({ action: z.literal("restore"), id }),
@@ -234,7 +250,7 @@ const newBotTask = z.object({
   cron: z.string().trim().min(1).max(100).optional(), timezone: z.string().trim().min(1).max(100).optional(),
   agent: taskAgent.optional(),
 });
-export const botCreate = profile.omit({ defaultMailboxId: true }).extend({
+export const botCreate = profile.omit({ ...hostProfileFields, defaultMailboxId: true }).extend({
   memoryEnabled: z.boolean().optional().describe("Whether this Bot can use saved memories across conversations. Set false if the user explicitly asks to use only the current conversation. Omit to keep the default enabled."),
   replace: id.optional(), importRef: z.uuid().optional(),
   skills: z.array(newBotSkill).max(200).optional(), tasks: z.array(newBotTask).max(100).optional(),
@@ -289,8 +305,9 @@ export const assistantRpc = defineRpc({
         z.strictObject({ action: z.literal("auth-notice"), agentId: id, serverIds: z.array(z.uuid()).nonempty() }), mcpSettingsChange]) }),
     z.object({ op: z.literal("open"), id: botId, hostId: id.optional() }),
     z.object({ op: z.literal("viewed"), id: botId, agentId: id, resultId: id, hostId: id.optional() }),
-    z.object({ op: z.literal("memory"), id: memoryOwner, change: memoryAction, hostId: id.optional() }),
-    z.object({ op: z.literal("skills"), id: botId, change: skillAction, hostId: id.optional() }),
+    z.object({ op: z.literal("memory"), id: memoryOwner, scope: sharedScope.optional(), change: memoryAction, hostId: id.optional() }),
+    z.object({ op: z.literal("skills"), id: botId, scope: z.enum(["private", "project", "global"]).optional(),
+      change: z.union([skillAction, z.object({ action: z.literal("export"), id: skillId })]), hostId: id.optional() }),
     z.object({ op: z.literal("mail-settings"), id: botId.optional(), hostId: id.optional(), change: mailChange }),
     z.object({ op: z.literal("mail"), id: botId, hostId: id.optional(), change: mailChange }),
     z.object({ op: z.literal("mail-draft"), id: z.union([botId, z.literal(HOST_MAIL_SCOPE)]), hostId: id.optional(), agentId: id, draftId: z.uuid(),
@@ -300,6 +317,7 @@ export const assistantRpc = defineRpc({
   ]),
   output: z.object({
     avatars: z.array(libraryAvatar).optional(),
+    exportPath: z.string().optional(),
     teamPreviews: teamPreview.extend({ hostId: id.optional() }).array().optional(),
     avatarJson: z.string().optional(), agentOptions: agentOptions.optional(), bots: z.array(bot).optional(), bot: bot.optional(), agent: agentRef.optional(), memories: z.array(memory).optional(),
     waitingAgentIds: z.array(id).optional(),
@@ -372,7 +390,7 @@ export const reviewRpc = defineRpc({
     z.object({ op: z.literal("list") }),
     z.object({ op: z.literal("reveal"), anchorId: id }),
     z.object({ op: z.literal("confirm"), id, selectedTasks: z.array(z.number().int().nonnegative()).max(100).optional(),
-      profile: profileResult.optional() }),
+      profile: profileResult.omit(hostProfileFields).optional() }),
     z.object({ op: z.literal("retry"), id, taskIndex: z.number().int().nonnegative() }),
     z.object({ op: z.literal("discard"), id }),
   ])),

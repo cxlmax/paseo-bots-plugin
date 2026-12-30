@@ -1,0 +1,167 @@
+# Knowledge Compiler operations
+
+## Local coordinator
+
+The verified Windows setup uses Knowledge Compiler v1.4.7 at commit `d79386923d6ada7de9c1deb3a5ae93e5a688bd59`, Python 3.12.16 in Conda environment `paseo-kc`, and an OKF 0.3 root. The integration rehearsal ran with Node 26.11.1. Keep source, dependency environments, data and the Bots checkout in separate directories.
+
+[Upstream Knowledge Compiler revision](https://github.com/GoogleCloudPlatform/knowledge-compiler/tree/d79386923d6ada7de9c1deb3a5ae93e5a688bd59)
+
+`https://github.com/GoogleCloudPlatform/knowledge-compiler/tree/d79386923d6ada7de9c1deb3a5ae93e5a688bd59`
+
+| Setting | Value on the coordinator |
+| --- | --- |
+| Source | `D:\workspaces\KnowledgeCompiler` |
+| Local vault | `D:\data\KnowledgeCompiler` |
+| Python executable | `C:\Users\ASUS\miniconda3\envs\paseo-kc\python.exe` |
+| Adapter script | `D:\workspaces\KnowledgeCompiler\scripts\mcp_stdio.py` |
+| Sync server | Leave blank for local operation |
+
+Run the following PowerShell commands from the Bots checkout. The installer creates the environment through conda-forge, installs the pinned checkout and document extraction dependencies, and initializes an empty target. Supply `-Source`, `-Environment` and `-Vault` to use different locations. It checks the existing checkout and vault before modifying them. Use the second invocation for a read-only health check of an existing installation.
+
+```powershell
+$kcConda = "C:\Users\ASUS\miniconda3\Scripts\conda.exe"
+.\deploy\kc\install.ps1 -Conda $kcConda
+.\deploy\kc\install.ps1 -Conda $kcConda -CheckOnly
+```
+
+In the isolated Paseo host's plugin settings, open **Knowledge Compiler**, enable **Use Knowledge Compiler**, expand **Local paths**, enter the three absolute paths and run **Check connection**. Save when the check succeeds. A successful check opens a real local stdio session. The coordinator calls the upstream reader on demand and closes its pipes when the request ends. The next lookup starts a fresh reader, including after a reboot. Stop new reads by stopping the isolated host. For a manual stdio session, verify the directory first, then use the following commands. Close stdin or press Ctrl+C to stop. Repeat the invocation to restart.
+
+```powershell
+$env:KC_VAULT_PATH = (Resolve-Path -LiteralPath "D:\data\KnowledgeCompiler").Path
+& $kcConda run --no-capture-output -n paseo-kc python -X utf8 -m scripts.mcp_stdio
+```
+
+The upstream reader chooses a fallback vault for a missing directory. The plugin validates its paths first. Check the configured executable, script and vault whenever a query unexpectedly returns demonstration notes. Set an authorized extraction model in the host settings for model-assisted turn extraction. The local reader, synchronization, indexing, migration and graph tools run without a model.
+
+### Data and access
+
+Each scope lives under `scopes/<sha256(scope)>`. The coordinator commits records, revision numbers, outbound events, delivery acknowledgements, the grant generation and hashed deletion markers in `.paseo.json`. It renders currently visible notes as `wiki/memory/<sha256(id)>.md` with an OKF index and activity log. Both directory and file names use the lower-case hexadecimal SHA-256 of the original UTF-8 identifier. An interrupted render resumes on access. A note includes its original memory URI, stable ID and revision. Archive and expiry remove it from normal lookup. Permanent removal records a hash of the source event or ID to block replay.
+
+Keep the vault, exports, reports and migration metadata private to the coordinator's OS identity. Assign each host a separate data directory. Grant workers access through the plugin. The coordinator checks scope assignment and project identity. Private Bot and Team records and personal notes stay outside worker grants. The server stores synchronized private records for coordinator moves, so its state directory and its publishing identity require the same access protection as the coordinator. Previously delivered excerpts can remain in provider sessions.
+
+To inspect one authorized scope using the CLI, use its actual encoded directory. The example uses the private primary Bot on an isolated test host. Run each command only after the Bot has saved a note in that vault.
+
+```powershell
+$scopeKey = node -p "require('node:crypto').createHash('sha256').update('primary').digest('hex')"
+$scopeDir = (Resolve-Path -LiteralPath (Join-Path $env:KC_VAULT_PATH "scopes\$scopeKey")).Path
+& $kcConda run --no-capture-output -n paseo-kc python -X utf8 -m scripts.vault_query "巡查导出" --vault $scopeDir --json
+& $kcConda run --no-capture-output -n paseo-kc python -X utf8 -m scripts.vault_graph $scopeDir --json
+& $kcConda run --no-capture-output -n paseo-kc python -X utf8 -m scripts.vault_lint $scopeDir --strict --json
+```
+
+The MCP tools expose listing, BM25 search, single-note reads, graph summaries and lint. Query results identify notes by `rel_path`. Reads use `path`. The plugin owns writes, archive, restore, lifecycle and access checks. Editing Markdown outside the plugin requires reviewing the header, expected revision and body via `createVault(...).applyExternal(scope, id, revision)` before publication. Direct changes to the journal can invalidate recovery.
+
+## Server rollout
+
+The local setup runs with an empty sync server field. Workers use the coordinator's scoped plugin reader without a model turn. A configured server changes the worker route to direct Streamable HTTP MCP. The coordinator retains the sole publishing identity.
+
+The receiver accepts authenticated publication and coordinator-only inventory/export on `/sync`, authenticated read-only tools on `/mcp` and a process readiness probe on `/healthz`. It binds to IPv4 loopback. Each scope has an ordered sequence number, grant generation, SQLite transaction receipts, deletion hashes and a current set of records. A reset transfers the complete scope. The request limit is 64 MiB, including JSON overhead. Check the size of a full scope before rollout. Reads filter expired and archived records at request time. Search, graph, lint and detail calls build a private temporary OKF projection for the requested scope. Listing serves the active records directly. Size and latency therefore depend on the largest authorized scope.
+
+1. Choose a dedicated Linux host with Python 3.12, venv, Git, systemd, nginx, DNS and a valid TLS certificate. Supply the site's inherited proxy and exclusion variables to the installer. Copy `deploy/kc` from the verified branch and run `sh deploy/kc/install-replica.sh` as root. This provisions the service account, isolated Python environment and systemd unit. The unit stores data under `/var/lib/paseo-kc`.
+2. Provision two independent random secrets, each at least 32 bytes, using the deployment secret manager. Use URL-safe text. Populate the root-only `/etc/paseo-kc/replica.env` using `replica.env.example` and supply identical `KC_SYNC_SECRET` and `KC_GRANT_SECRET` values to the coordinator daemon's protected launch environment. Workers receive only short-lived signed grants. Keep secrets out of URLs, terminal history, repositories, screenshots and logs.
+3. Install the TLS certificate and adapt `nginx.conf.example` to the chosen host. Restrict `/sync` to the coordinator's network where possible. Validate the host's nginx configuration before reloading the proxy. The sample routes only the three service paths.
+4. Start the service, then verify local readiness and the public TLS endpoint. Check an anonymous request to `/sync` returns 401. Use the plugin's authenticated connection check before committing a server URL. Accept an HTTPS origin or its `/mcp` route. Plain HTTP is limited to local loopback rehearsals.
+5. Choose **Sync now** and wait for zero pending revisions. Verify one demo edit, its published revision, an authorized worker read, a denied worker read, a revoke and an outage drill. Recheck that the same assignment resumes direct reads after catch-up. Rotate both secrets together by pausing publication, replacing protected values, restarting the receiver and coordinator, then issuing fresh grants.
+
+```sh
+systemctl enable --now paseo-kc
+systemctl status paseo-kc
+curl --fail --silent --show-error http://127.0.0.1:8091/healthz
+nginx -t
+systemctl reload nginx
+systemctl restart paseo-kc
+systemctl stop paseo-kc
+systemctl start paseo-kc
+```
+
+For a disposable Windows rehearsal with a selected free port, provide the same two temporary environment variables to the test coordinator and receiver through a protected launcher. Stop with Ctrl+C and rerun with the same data directory to exercise persistence. The automated rehearsal below allocates its own credentials, local port and separate temporary directories.
+
+```powershell
+& $kcConda run --no-capture-output -n paseo-kc python -B -X utf8 deploy/kc/replica.py --port 8091 --data D:\data\KC-replica-demo
+```
+
+### Synchronization and recovery
+
+A successful local save can precede server publication. Check **Last synced** and pending revisions separately. A worker's grant includes its scope and expiry. The task also carries the minimum sequence it requires. A stale server defers that read. A valid empty response completes it. A confirmed outage permits an authorized fallback through the task channel. The worker retries the direct route after recovery. Check credentials, scope grants, project binding, host clocks, network proxy and rate limits when the server rejects a request. A rejected request closes the fallback path.
+
+The coordinator issues ten-minute grants. The receiver rejects a signed lifetime extending beyond fifteen minutes from its clock. A published grant-generation increment rejects old grants immediately, including reads still being prepared. During a partition, issued credentials can remain usable through their expiry. To contain a permission incident immediately, isolate the affected reader or stop the receiver while reconciling grants.
+
+Pass inherited HTTP, HTTPS and all-proxy variables, including lowercase variants, to every launcher. Include loopback in the inherited `NO_PROXY` or `no_proxy` exclusions used by local test services. A proxy failure surfaces as `KC_PROXY`. Recheck proxy configuration before retrying. The local Paseo daemon uses its separately verified same-host transport.
+
+A missing acknowledgement can be retried safely. For `KC_CONFLICT`, pause the writer, inspect the sequence, scope, grant generation and manifests on both sides, and identify the authoritative current state. A server ahead of the local coordinator requires a reviewed move or reconciliation. Synchronization propagates deletion and edits. It provides a current replica for movement between coordinators.
+
+## Migration and rollback
+
+Run this offline CLI from the Bots source checkout with Node, the plugin's dependencies and the local vault adapter. The staging and replacement directories must be separate from daily Paseo state. Stop writers to the affected vault while running administrative commands. Keep the legacy reader available until the owner accepts the production migration. The CLI never changes an installed plugin's active settings or MemoraX hooks.
+
+### Inventory and export boundaries
+
+Copy `deploy/kc/migration.example.json` to a protected working folder as `migration.json`. Specify each reviewed source individually, its stable source name, owner, destination scope, optional expected total and export file. Paths are relative to the configuration file unless absolute. Use opaque IDs for source labels. Retain the same labels on repeat runs. Define separate entries for multiple documents. Leave the file absent on unavailable sources.
+
+| Kind | Supported source and mapping |
+| --- | --- |
+| `personal` | Approved `personal-memory/user-profile/preferences.md` or reviewed records into `personal:<owner>` |
+| `procedure` | Approved `personal-memory/procedure-memory/*.md` files, individually mapped to the owner's personal or explicit project scope. Preserve applicability and original wording |
+| `repo` | Selected `.repo_memory/PROFILE.md` and reviewed resources, mapped individually to a stable project scope. Verify repository facts against the active checkout |
+| `coding`, `work` | Authorized JSON exports or original reviewed Markdown/text documents. The installed MemoraX CLI exposes status, search and add. Search cannot establish complete totals. Supply verified counts or record the gap. Convert other document formats through an authorized extraction process first |
+| `bot` | Structured array in `bots/<id>/memories.json`. Use `primary` or the owning Bot UUID as both owner and scope |
+| `legacy` | Read the specified owner's embedded entries from an `assistants.json` array without invoking the old store's converter. A declared converted source supersedes embedded rows for that Bot, even if the converted source is empty. Resolve missing declared conversions before using an embedded-only mapping |
+| `team` | Structured array in `team-memory/<uuid>/memories.json`. Use the Team UUID as owner and `team:<uuid>` as scope |
+
+Each JSON export is an array of memory objects or individual records with a stable `id` and `text`. A structured record retains its summaries, category, versions, original URI, timestamps, archive state, history, expiration, tags and access information. An unstructured document is one record. For missing source dates the importer uses the file timestamp. Review records larger than 32,000 characters separately. Explicitly split large documents into independently identified, reviewed records. Source ID, owner and original provenance travel with each accepted note. The CLI reports candidate duplicates, invalid entries, secret-like content, unavailable files, unknown totals and count mismatches. It reports identifiers and counts while keeping note bodies out of reports.
+
+### Rehearsal
+
+The following example uses a staging file outside the repository. The optional numeric argument limits the first import to two new records. End that process and run the command again to resume. Each source batch persists its receipts before committing atomically to the scoped vault. A repeated import recognizes existing records. An interrupted write can be retried after verifying the previous process has exited. If an abrupt termination left an empty `.migration.lock` directory at the vault root, remove that empty directory before retrying.
+
+```powershell
+$kcPlan = "D:\data\KC-rehearsal\migration.json"
+node --experimental-strip-types deploy/kc/migrate.mjs preview $kcPlan
+node --experimental-strip-types deploy/kc/migrate.mjs import $kcPlan 2
+node --experimental-strip-types deploy/kc/migrate.mjs import $kcPlan
+node --experimental-strip-types deploy/kc/migrate.mjs import $kcPlan
+node --experimental-strip-types deploy/kc/migrate.mjs reconcile $kcPlan
+```
+
+Compare source and scope counts against the preview. Inspect sample records for original references, Chinese content, IDs, revisions, history, archive and expiry. Check each owner from an allowed session and a disallowed session. Record accepted missing exports or exclusions by source ID in `acceptedGaps` after review. Conflicting versions require explicit resolution. `reconcile` exits with code 2 for outstanding review. The `preview` and `reconcile` commands are read-only.
+
+For a synchronized rehearsal, configure the staging server URL and run `publish`. For a local-only rehearsal, proceed directly to `cutover`. The command records a verified cutover checkpoint. It checks current hashes of all records, tombstones and grant generations against the replica when configured. Select this staging directory in the isolated host settings, disable legacy integrations in that test environment, and verify save, recall, correction, archive and restoration. Write a new note and edit an imported note after the switch.
+
+```powershell
+node --experimental-strip-types deploy/kc/migrate.mjs publish $kcPlan
+node --experimental-strip-types deploy/kc/migrate.mjs cutover $kcPlan
+```
+
+### Move a coordinator
+
+Pause the old writer. Publish the last pending revision, then generate a move checkpoint. Copy the private `.migration` metadata folder to the new machine and reference its parent directory as the source vault in the administrative plan. Provision the replacement's own protected launch environment and verified KC runtime. Run `restore` with a new, unused directory. It downloads each scope under the coordinator identity, checks the export against the move checkpoint, rebuilds the local OKF projections and installs the verified directory. A stale checkpoint fails the move.
+
+```powershell
+node --experimental-strip-types deploy/kc/migrate.mjs publish $kcPlan
+node --experimental-strip-types deploy/kc/migrate.mjs checkpoint $kcPlan
+node --experimental-strip-types deploy/kc/migrate.mjs restore $kcPlan D:\data\KC-replacement
+```
+
+Set the replacement's vault path in its plugin settings and in the working copy of the migration plan. Rebind workspaces to explicit project IDs, review Bot and Team grants and check members using the new coordinator. Reissue grants after changing host identity. Verify search, full reads, a correction, archive, a new sync acknowledgement and a worker's direct read. Enable a single writer after verification. Host sessions, roles and workspace bindings remain the responsibility of the Paseo host.
+
+### Rollback drill
+
+Pause writes and isolate the affected readers. Before cutover, the original writer can resume on its original data. After cutover, point the plan at the current recovery vault. The rollback command removes only imported rows that exactly match their original fingerprints. It preserves later additions, keeps changed imports for review and respects prior deletions. Its `review` list and exit code 2 identify changes requiring reconciliation. Repeat the command safely after inspection.
+
+```powershell
+node --experimental-strip-types deploy/kc/migrate.mjs rollback $kcPlan
+```
+
+Verify the post-switch note, resolve each changed record, and compare counts and grants. If using a replica, run `publish` and `checkpoint` again and verify the recovered worker view. Reconcile any retained deltas into the selected recovery system before enabling that writer. Returning to legacy production storage requires owner acceptance and a reviewed transfer of compatible post-switch changes. Retain exceptions separately for review. Production migration, remote rollout and retirement of existing hooks are separate operator actions.
+
+## Verification and upgrades
+
+Run the isolated protocol and migration suite from the development checkout. The tests create temporary vaults and loopback processes, exercise the real upstream CLI and stdio reader, and clean up their own test data.
+
+```powershell
+& $kcConda run --no-capture-output -n paseo-kc node --experimental-strip-types --disable-warning=ExperimentalWarning tests/kc-replica.mjs
+```
+
+The eleven integration tests cover Chinese search and graph data across restarts, scoped HTTP replication, migration and rollback, proxy routing, concurrent direct reads, missing or redirected vaults, timeouts and throttling, lost acknowledgements, one-shot dispatch grants, isolated extraction and Skill bindings. The Linux installer passed a shell syntax check. Validate the systemd and TLS templates on the selected server during deployment.
+
+For routine maintenance, review failed publications, pending age, grant changes and disk capacity. Before upgrading, stage the proposed upstream revision and dependency pins in a separate environment, run the integration suite, verify all five tool schemas and compare active and archived records in a disposable vault. Change the configured executable and script only after the checks pass. Retain the previous compatible runtime until the upgraded reader and publisher have completed a successful cycle.

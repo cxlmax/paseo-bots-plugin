@@ -1,5 +1,25 @@
 # Common mistakes
 
+## Reusing a session after its access changes
+
+A provider can retain excerpts from earlier assignments. Check the current project, host, assignment, workspace, provider and allowed scopes when resuming. Replace a worker whose earlier access exceeds its current grant. Clear dispatch grants at completion and restrict responses to the matching run key. Replace the previous prompt block on refresh so removed rules disappear. Verify with `tests/team-continuity.test.mjs`, `tests/memory-tools.test.mjs` and the dispatch rehearsal in `tests/kc-replica.mjs`.
+
+## Losing validation across the MCP transport
+
+A JavaScript Unicode regular expression serialized into an input schema can lose its flags. Validate the project key and memory scope on the server and exercise the actual tool transport with both `knowledge:smoke` and `project:巡查`. Use the HTTP client and proxy dispatcher from the same bundled dependency. Mixing the Node runtime fetch with a dispatcher from another Undici release can make a reachable server appear offline. Verify authenticated reads and publication, a rejecting proxy, loopback exclusions, timeouts and denials using `tests/kc-replica.mjs` inside the KC environment.
+
+## Assuming a configured storage path is always present
+
+An unavailable volume can appear empty to a reader or be recreated by a recursive writer. Verify the root and existing scope components before traversing them. Reject redirected directories and mismatched scope identities. A delayed acknowledgement can arrive after an endpoint switch. Stop the old publisher and reconcile the new endpoint against the committed journal. Run the missing vault, redirected scope and dropped acknowledgement cases in `tests/kc-replica.mjs`.
+
+## Relying on filesystem timing and native paths
+
+Windows readers may briefly prevent atomic replacement. Retry only transient sharing errors for a bounded interval and propagate persistent failures. A fresh transcript's modification time can predate its start by a filesystem tick. Check the recording identity, file metadata and original text before replacing a transcript to preserve manual edits. Run `tests/minutes.test.mjs` and exercise concurrent settings writes in the isolated host. Convert resolved module paths to file URLs for dynamic ESM imports on Windows. Run `tests/sidebar.test.mjs` and verify two identically named Bots on different hosts remain distinguishable by host alias in narrow layouts.
+
+## Assuming a desktop daemon can find its own CLI on PATH
+
+The Windows desktop daemon can start without its CLI directory on PATH. A missing CLI blocks Bot discovery and schedules. Retry the bundled launcher on ENOENT and keep the same arguments and environment. Verify that Ally appears on a fresh local host with no global Paseo command and check the plugin log for spawn failures.
+
 ## Rebuilding large dependency graphs on every plugin load
 
 Paseo checks imports and bundles both entry points when loading a directory plugin. Direct runtime imports of a large SDK, mail client or parser can bring hundreds of files back into that work. Re-export the required values through the corresponding client or server dependency entry point. Keep type imports separate, keep host modules external and preserve the SDK's protocol validation.

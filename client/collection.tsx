@@ -4,7 +4,8 @@ import { Icon, SettingsCard, SettingsRow, SettingsSwitch } from "@getpaseo/plugi
 import { Platform, Pressable, Switch, Text, View, type TextInput } from "react-native";
 import { MEMORY_CATEGORIES, skillId, type BotAgentConfig, type Memory, type MemoryCategory, type Skill, type Task } from "../shared/bots";
 import type { AssistantData, AssistantResult } from "./data";
-import { categoryMessageKey, countMemoryFilters, filterMemories, isMemoryExpired, MEMORY_FILTER_ORDER, parseTagInput, type MemoryFilter } from "./memory-filter";
+import { categoryMessageKey, countMemoryFilters, filterMemories, isMemoryExpired, isMemoryProposal, MEMORY_FILTER_ORDER, parseTagInput, type MemoryFilter } from "./memory-filter";
+import { MemoryAccess, useKnowledgeStatus } from "./knowledge-settings";
 import type { EventTask } from "../shared/event-tasks";
 import { clearSuspendedMailEvent, suspendedMailEvent, EventConnectionSettings, EventTaskEditor, EventTaskList } from "./event-tasks";
 import { SelectField } from "./rnr/select";
@@ -16,6 +17,7 @@ import { focusFirstControl } from "./web";
 type Props = { theme: Theme; id: string; data: AssistantData };
 type Tab = "memory" | "skills" | "tasks";
 type Entry = Memory | Skill | Task;
+type SkillScope = "private" | "project" | "global";
 
 const monthDates = Array.from({ length: 31 }, (_, index) => String(index + 1));
 
@@ -112,22 +114,53 @@ export function Collection({ theme, id, data, locale, tab, details, hostId, onSu
   const [note, setNote] = useState("");
   const [memFilter, setMemFilter] = useState<MemoryFilter>("all");
   const [memQuery, setMemQuery] = useState("");
+  const [memoryScope, setMemoryScope] = useState("");
+  const [skillScope, setSkillScope] = useState<SkillScope>("private");
+  const knowledge = useKnowledgeStatus(hostId, id, tab === "memory");
+  const scopeAllowed = !memoryScope || (!knowledge.isError && knowledge.data?.config.enabled && knowledge.data.scopes?.includes(memoryScope));
   const { t, label } = data;
-  const scoped: AssistantData = hostId ? {
+  function scopedInput(input: Parameters<AssistantData["call"]>[0]) {
+    if (input.op === "skills") return { ...input, hostId, scope: skillScope };
+    if (input.op === "memory" && memoryScope && input.change.action !== "set-enabled") {
+      return { ...input, hostId, scope: memoryScope };
+    }
+    return hostId ? { ...input, hostId } : input;
+  }
+  const scoped: AssistantData = {
     ...data,
-    call: (input) => data.call({ ...input, hostId } as Parameters<AssistantData["call"]>[0]),
-    change: (input) => data.change({ ...input, hostId } as Parameters<AssistantData["change"]>[0]),
-  } : data;
+    call: (input) => data.call(scopedInput(input)),
+    change: input => {
+      const changed = data.change(scopedInput(input));
+      if (input.op !== "memory" || !knowledge.data?.config.enabled) return changed;
+      return changed.then(result => {
+        if (result) {
+          setNote(t("knowledgeLocalSaved"));
+          void knowledge.refetch();
+        }
+        return result;
+      });
+    },
+  };
   const { fontFamily, fontSize, target } = useUiMetrics();
   const days = useMemo(() => tab === "tasks" ? weekdayNames(locale) : [], [locale, tab]);
   const collection = useQuery({
-    queryKey: ["assistants", id, tab, hostId],
-    queryFn: tab === "memory" ? undefined : () => scoped.call({ op: tab, id, change: { action: "list" } }),
-    enabled: tab === "skills" || (tab === "tasks" && taskKind === "schedule"),
+    queryKey: tab === "memory" ? ["assistants", id, "details", hostId, "scope", memoryScope]
+      : ["assistants", id, tab, hostId, ...(tab === "skills" && skillScope !== "private" ? [skillScope] : [])],
+    queryFn: () => tab === "memory" ? scoped.call({ op: "memory", id, change: { action: "list", includeArchived: true } })
+      : scoped.call({ op: tab, id, change: { action: "list" } }),
+    enabled: tab === "memory" ? !!(memoryScope && scopeAllowed) : tab === "skills" || taskKind === "schedule",
+    gcTime: memoryScope ? 0 : undefined,
     refetchInterval: tab === "tasks" && taskKind === "schedule" ? 8_000 : false, retry: false,
   });
-  const query = tab === "memory" ? details : collection;
+  const query = tab === "memory" && !memoryScope ? details : collection;
   const finish = () => { setEditing(null); data.setError(""); };
+  function selectMemoryArea(scope: string) {
+    setMemoryScope(scope);
+    setMemFilter("all");
+    setMemQuery("");
+    setNote("");
+    finish();
+  }
   const rawEntries = (query.data?.memories ?? query.data?.skills ?? query.data?.tasks ?? []) as Entry[];
   const memoryList = tab === "memory" ? (rawEntries as Memory[]) : [];
   const memoryCounts = useMemo(() => tab === "memory" ? countMemoryFilters(memoryList) : null, [tab, memoryList]);
@@ -139,6 +172,9 @@ export function Collection({ theme, id, data, locale, tab, details, hostId, onSu
   }
   function closeEvent() { clearSuspendedMailEvent(hostId, id); setEventView(undefined); data.setError(""); }
   function connectEvent(taskId: string) { setEventView({ connect: taskId }); }
+  if (memoryScope && !scopeAllowed) return <ModalState theme={theme} text={t("knowledgeDenied")} icon="CircleAlert" error>
+    <Button theme={theme} label={t("memory")} onPress={() => selectMemoryArea("")} />
+  </ModalState>;
   if (eventView && "connect" in eventView) return <EventConnectionSettings {...{ theme, id, hostId }} data={scoped}
     taskId={eventView.connect} onClose={closeEvent} />;
   if (eventView && "edit" in eventView) return <EventTaskEditor {...{ theme, id, hostId }} data={scoped}
@@ -147,7 +183,7 @@ export function Collection({ theme, id, data, locale, tab, details, hostId, onSu
   if (editing === "reset-cache") return <ResetMemoryCache {...{ theme, id, data: scoped }} onCancel={finish} onDone={() => { finish(); setNote(t("memResetCacheDone")); }} />;
   if (editing) {
     if (tab === "memory") return <MemoryEditor {...{ theme, id, data: scoped, locale }} item={editing === "new" ? undefined : editing as Memory} onClose={finish} />;
-    if (tab === "skills") return <SkillEditor {...{ theme, id, data: scoped }} item={editing === "new" ? undefined : editing as Skill} onClose={finish} />;
+    if (tab === "skills") return <SkillEditor {...{ theme, id, data: scoped }} shared={skillScope !== "private"} item={editing === "new" ? undefined : editing as Skill} onClose={finish} />;
     return <TaskEditor {...{ theme, id, data: scoped, days, hostId }} defaults={editing === "new" ? details.data?.bot?.agentConfig : undefined} item={editing === "new" ? undefined : editing as Task}
       onClose={finish} onRun={() => { finish(); setNote(t("sent")); }} />;
   }
@@ -157,6 +193,7 @@ export function Collection({ theme, id, data, locale, tab, details, hostId, onSu
       case "all": return t("memCatAll");
       case "pinned": return t("memCatPinned");
       case "archived": return t("memCatArchived");
+      case "review": return t("knowledgeReview");
       default: return t(categoryMessageKey(filter));
     }
   }
@@ -195,7 +232,20 @@ export function Collection({ theme, id, data, locale, tab, details, hostId, onSu
     <Button theme={theme} label={t(tab === "tasks" ? "scheduleCreate" : "create")} icon="Plus" primary onPress={() => edit("new")} />
   </>;
   function section(children: ReactNode) {
-    return tab === "tasks" ? <TaskSegments {...{ theme, t }} kind={taskKind} onChange={setTaskKind}>{children}</TaskSegments> : children;
+    if (tab === "tasks") return <TaskSegments {...{ theme, t }} kind={taskKind} onChange={setTaskKind}>{children}</TaskSegments>;
+    if (tab === "skills") return <View style={{ gap: 16 }}>
+      <SelectField<SkillScope> theme={theme} label={t("skillScope")} value={skillScope} disabled={data.pending}
+        choices={[{ value: "private", label: t("skillPrivate") },
+          ...(details.data?.bot?.projectId ? [{ value: "project" as const, label: t("skillProject") }] : []),
+          { value: "global", label: t("skillGlobal") }]}
+        onChange={value => { setSkillScope(value); data.setError(""); setNote(""); }} />
+      {children}
+    </View>;
+    return <View style={{ gap: 16 }}>
+      <MemoryAccess {...{ theme, data, id, hostId }} query={knowledge} projectId={details.data?.bot?.projectId}
+        scope={memoryScope} onSelect={selectMemoryArea} />
+      {children}
+    </View>;
   }
 
   if (tab === "tasks" && taskKind === "event") return section(
@@ -204,7 +254,7 @@ export function Collection({ theme, id, data, locale, tab, details, hostId, onSu
   );
 
   if (query.isPending) return section(<ModalLoading theme={theme} label={t("loading")} />);
-  if (query.isError && !query.data) return section(<ModalState theme={theme} text={label(query.error)} icon="CircleAlert" error>
+  if (query.isError && (!query.data || memoryScope)) return section(<ModalState theme={theme} text={label(query.error)} icon="CircleAlert" error>
     <Button theme={theme} primary label={t("retry")} onPress={() => void query.refetch()} />
   </ModalState>);
 
@@ -239,7 +289,8 @@ export function Collection({ theme, id, data, locale, tab, details, hostId, onSu
         </View>}
         <View style={{ ...wrapRow, justifyContent: "flex-end", marginLeft: "auto" }}>{actions}</View>
       </View>
-      {tab === "memory" && memoryCounts && <MemoryChoices theme={theme} options={MEMORY_FILTER_ORDER} value={memFilter}
+      {tab === "memory" && memoryCounts && <MemoryChoices<MemoryFilter> theme={theme}
+        options={memoryCounts.review || memFilter === "review" ? ["review", ...MEMORY_FILTER_ORDER] : MEMORY_FILTER_ORDER} value={memFilter}
         onChange={setMemFilter} label={(filter) => `${filterLabel(filter)} (${memoryCounts[filter]})`} />}
       {entries.length ? <View>
         {entries.map((item, index) => {
@@ -289,6 +340,8 @@ function ResetMemoryCache({ theme, id, data, onCancel, onDone }: Props & { onCan
 }
 
 function MemoryEditor({ theme, id, data, locale, item, onClose }: Props & { locale: string; item?: Memory; onClose(): void }) {
+  const proposal = item && isMemoryProposal(item);
+  const [requestId] = useState(() => item ? undefined : globalThis.crypto?.randomUUID?.());
   const [category, setCategory] = useState<MemoryCategory>(item?.category ?? "preferences");
   const [l0, setL0] = useState(item?.l0 ?? "");
   const [l1, setL1] = useState(item?.l1 ?? "");
@@ -320,13 +373,14 @@ function MemoryEditor({ theme, id, data, locale, item, onClose }: Props & { loca
       id,
       change: {
         action: "save",
+        requestId,
         id: item?.id,
         revision: item?.revision,
         category,
         l0: l0.trim() || undefined,
         l1: l1.trim() || undefined,
         l2,
-        tags: parseTagInput(tagsText),
+        tags: parseTagInput(tagsText).filter(tag => !proposal || tag !== "review"),
         importance,
         pinned,
         expiresAt: trimmedExpires,
@@ -357,6 +411,7 @@ function MemoryEditor({ theme, id, data, locale, item, onClose }: Props & { loca
   }
 
   return <View style={{ gap: 16 }}>
+    {proposal && <ModalText theme={theme}>{t("knowledgeReviewHint")}</ModalText>}
     <FieldGroup theme={theme}>
       <View style={{ gap: 8 }}>
         <ModalText theme={theme} strong size="caption">{t("memCategory")}</ModalText>
@@ -411,20 +466,22 @@ function MemoryEditor({ theme, id, data, locale, item, onClose }: Props & { loca
         ))}
     </Disclosure>}
 
-    <EditorActions {...{ theme, data, onClose }} save={() => void save()}
+    <EditorActions {...{ theme, data, onClose }} save={proposal ? undefined : () => void save()}
       remove={item ? () => setDeleting(true) : undefined}>
-      {item?.archived && <Button theme={theme} outline label={t("memRestore")} disabled={pending} onPress={() => void restore()} />}
+      {proposal ? <Button theme={theme} primary label={t("knowledgeReviewAccept")} busy={pending} onPress={() => void save()} />
+        : item?.archived && <Button theme={theme} outline label={t("memRestore")} disabled={pending} onPress={() => void restore()} />}
     </EditorActions>
   </View>;
 }
 
-function SkillEditor({ theme, id, data, item, onClose }: Props & { item?: Skill; onClose(): void }) {
+function SkillEditor({ theme, id, data, item, onClose, shared }: Props & { item?: Skill; shared: boolean; onClose(): void }) {
   const [name, setName] = useState(item?.id ?? "");
   const [description, setDescription] = useState(item?.description ?? "");
   const [body, setBody] = useState(item?.body ?? "");
   const [deleting, setDeleting] = useState(false);
   const { t, change, pending } = data;
   const [enabled, setEnabled] = useState(item?.enabled ?? true);
+  const [exportPath, setExportPath] = useState<string>();
   async function commit(remove = false) {
     if (remove && !item) return;
     if (!remove && !skillId.safeParse(name).success) return data.setError(t("invalidSkill"));
@@ -434,6 +491,7 @@ function SkillEditor({ theme, id, data, item, onClose }: Props & { item?: Skill;
   }
   if (deleting) return <ConfirmDelete {...{ theme, data }} onCancel={() => setDeleting(false)} onDelete={() => void commit(true)} />;
   return <View style={{ gap: 16 }}>
+    {shared && <Muted theme={theme}>{t("skillSharedHint")}</Muted>}
     <FieldGroup theme={theme}>
       {item ? <ModalText theme={theme} size="title" strong wrap>{item.id}</ModalText>
         : <Field theme={theme} label={t("skillName")} placeholder={t("skillNamePlaceholder")} value={name} onChangeText={setName} code maxLength={64} />}
@@ -442,11 +500,18 @@ function SkillEditor({ theme, id, data, item, onClose }: Props & { item?: Skill;
     <FieldGroup theme={theme}>
       <Field theme={theme} label={t("skillBody")} placeholder={t("skillBodyPlaceholder")} value={body} onChangeText={setBody} multiline maxLength={32_000} />
     </FieldGroup>
-    {item && <SettingsCard><SettingsSwitch label={t("enabled")} value={enabled} disabled={pending}
+    {item && <SettingsCard><SettingsSwitch label={t(shared ? "skillBind" : "enabled")} value={enabled} disabled={pending}
       onValueChange={(value) => void change({ op: "skills", id, change: { action: "toggle", id: item.id, enabled: value } })
         .then((result) => { if (result) setEnabled(value); })} /></SettingsCard>}
-    {item?.canRestore && <View style={wrapRow}><Button {...{ theme }} outline label={t("restore")} disabled={pending}
-      onPress={() => void change({ op: "skills", id, change: { action: "restore", id: item.id } }).then((result) => { if (result) onClose(); })} /></View>}
+    {item && <View style={wrapRow}>
+      {item.revision && <Muted theme={theme}>{t("skillRevision", { version: item.revision.slice(0, 12) })}</Muted>}
+      <Button theme={theme} outline label={t("skillExport")} disabled={pending}
+        onPress={() => void change({ op: "skills", id, change: { action: "export", id: item.id } })
+          .then(result => setExportPath(result?.exportPath))} />
+      {item.canRestore && <Button theme={theme} outline label={t("skillRestore")} disabled={pending}
+        onPress={() => void change({ op: "skills", id, change: { action: "restore", id: item.id } }).then((result) => { if (result) onClose(); })} />}
+    </View>}
+    {exportPath && <ModalText theme={theme} wrap>{t("skillExported", { path: exportPath })}</ModalText>}
     <EditorActions {...{ theme, data, onClose }} save={() => void commit()}
       remove={item ? () => setDeleting(true) : undefined} />
   </View>;

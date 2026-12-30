@@ -1,16 +1,18 @@
 import { StarterSettings, type StarterTab } from "./starter-settings";
 import { BotAgentSettings, agentConfigSummary } from "./bot-agent-settings";
 import { Collection } from "./collection";
-import { AssistantSettings } from "./settings";
+import { AssistantSettings, ConcurrencyField } from "./settings";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, View, Pressable, Platform, type PressableStateCallbackType, type TextInput } from "react-native";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRpc, useTranslation, useComposers, useHosts, type PluginClientContext, type PluginTimelineItemProps } from "@getpaseo/plugin/client";
-import { Icon, Modal, Markdown, ScrollView } from "@getpaseo/plugin/client/ui";
+import { Icon, Modal, Markdown, ScrollView, SettingsSwitch } from "@getpaseo/plugin/client/ui";
 import type { z } from "zod";
 import {
   teamRpc,
   teamRow,
+  teamMemberId,
+  splitTeamMember,
   validateTeam,
   MIN_TEAM_MEMBERS,
   type Team,
@@ -27,13 +29,18 @@ import { chatSurface, luminance, readableMuted } from "./colors";
 import { assistantErrorKey, readTeamSnapshot, useAssistantData, useAssistantList, useTeamCall, type AssistantResult } from "./data";
 import {
   ActionBar,
+  Disclosure,
   SettingsTabs,
   Button,
   Field,
   FormCard,
+  ModalLoading,
+  ModalState,
   ModalText,
   Muted,
   Portrait,
+  ReadField,
+  Status,
   TextAction,
   Tooltip,
   row,
@@ -49,6 +56,18 @@ type Input = z.infer<typeof teamInput>;
 type TeamView = { theme: Theme; bots: Bot[] };
 type Props = TeamView & { hostId: string };
 const roster = (ids: string[], bots: Bot[]) => ids.flatMap((id) => bots.filter((b) => b.id === id));
+export function teamBots(bots: Bot[], owner: string, local: string, hosts: ReturnType<typeof useHosts>) {
+  return bots.map(bot => {
+    const hostId = bot.hostId ?? local;
+    const id = teamMemberId(bot.id, hostId, owner);
+    const hostLabel = hosts.find(host => host.serverId === hostId)?.label || bot.hostLabel || hostId;
+    return { ...bot, id, hostId, hostLabel };
+  });
+}
+
+function teamPortrait<T extends Face>(bot: T) {
+  return bot.id.startsWith("host:") ? { ...bot, id: splitTeamMember(bot.id).botId } : bot;
+}
 function useTeamActions(hostId: string) {
   const call = useTeamCall();
   const cache = useQueryClient();
@@ -171,7 +190,7 @@ export function TeamAvatar({ faces, size = 30 }: { faces: Face[]; size?: number 
             top: faces.length === 2 ? half / 2 : Math.floor(i / 2) * half,
           }}
         >
-          <Portrait bot={bot} size={faces.length === 1 ? size : half} />
+          <Portrait bot={teamPortrait(bot)} size={faces.length === 1 ? size : half} />
         </View>
       ))}
     </View>
@@ -218,28 +237,31 @@ function Grid({ theme, bots, ids, selected, toggle, removing, status }: TeamView
   removing?: string[]; status?: (id: string) => string;
 }) {
   const { t } = useTranslation(messages);
-  const { inset } = useUiMetrics();
+  const { inset, fontSize } = useUiMetrics();
   const [width, setWidth] = useState(0);
   const gap = 4;
-  const columns = Math.max(1, Math.floor((width + gap) / (68 + gap)));
+  const showHosts = selected ? bots.some(bot => bot.id.startsWith("host:")) : ids.some(id => id.startsWith("host:"));
+  const tileWidth = showHosts ? fontSize * 7 : 68;
+  const columns = Math.max(1, Math.floor((width + gap) / (tileWidth + gap)));
   return (
     <ScrollView style={{ flexGrow: 0, maxHeight: inset === 16 ? 232 : 300 }} nestedScrollEnabled>
-      <View onLayout={(e) => setWidth(e.nativeEvent.layout.width)} style={{ ...wrapRow, gap, paddingVertical: 2 }}>
+      <View onLayout={(e) => setWidth(e.nativeEvent.layout.width)} style={{ ...wrapRow, alignItems: "flex-start", gap, paddingVertical: 2 }}>
         {ids.map((id) => {
           const b = bots.find((b) => b.id === id),
             checked = selected?.includes(id),
             bad = !b || !!b.archivedAt;
-          const detail = bad ? t("teamArchived") : removing?.includes(id) ? t("teamRemoving") : status?.(id);
+          const detail = bad ? t("teamArchived") : removing?.includes(id) ? t("teamRemoving")
+            : b.offline ? t("offline") : status?.(id) ?? (showHosts ? b.hostLabel ?? b.hostId : undefined);
           return (
             <Pressable
               key={id}
               accessibilityRole={selected ? "checkbox" : "button"}
               aria-checked={checked}
-              disabled={!toggle || (!!selected && bad)}
+              accessibilityLabel={[b?.name, detail].filter(Boolean).join(" · ")}
+              disabled={!toggle || (!!selected && (bad || (!!b?.offline && !checked)))}
               onPress={() => toggle?.(id)}
               style={{
                 alignItems: "center",
-                justifyContent: "center",
                 gap: 2,
                 minHeight: 64,
                 width: Math.max(1, (width - gap * (columns - 1)) / columns),
@@ -257,7 +279,7 @@ function Grid({ theme, bots, ids, selected, toggle, removing, status }: TeamView
                   borderColor: checked ? theme.colors.accent : "transparent",
                 }}
               >
-                {b ? <Portrait bot={b} size={32} /> : <Icon name="Bot" size={32} color={theme.colors.foregroundMuted} />}
+                {b ? <Portrait bot={teamPortrait(b)} size={32} /> : <Icon name="Bot" size={32} color={theme.colors.foregroundMuted} />}
                 {checked && (
                   <View
                     style={{
@@ -280,6 +302,7 @@ function Grid({ theme, bots, ids, selected, toggle, removing, status }: TeamView
                 <ModalText
                   theme={theme}
                   size="caption"
+                  numberOfLines={showHosts ? 2 : 1}
                   muted
                   color={bad || removing?.includes(id) ? theme.colors.statusDanger : undefined}
                 >
@@ -303,20 +326,121 @@ function TeamMemory({ theme, id, hostId }: { theme: Theme; id: string; hostId: s
   return <Collection {...{ theme, id, hostId, data, details }} tab="memory" locale={data.locale} />;
 }
 
-export function TeamEditor({ theme, bots, hostId, team, draft, close, open, addBot, starterTab }: Props & {
+const taskStatus = {
+  complete: "teamComplete", working: "teamWorking", stopped: "teamStopped", failed: "teamFailed",
+  lost: "teamLost", uncertain: "teamReview", decision: "teamDecision", limit: "teamLimit",
+} as const;
+
+function taskTitle(text: string) {
+  const line = text.trim().split(/\r?\n/, 1)[0];
+  const characters = Array.from(line.match(/^.*?(?:[.!?](?=\s)|[。！？])/)?.[0] ?? line);
+  return characters.length > 64 ? characters.slice(0, 63).join("") + "…" : characters.join("");
+}
+
+function TaskDetails({ theme, bots, task, session }: TeamView & { session: Progress; task: Progress["tasks"][number] }) {
+  const { t, locale } = useTranslation(messages);
+  const bot = bots.find(bot => bot.id === task.owner);
+  const binding = session.bindings?.[task.owner];
+  const checkpoint = task.checkpoint;
+  const prerequisites = task.dependsOn?.map(id => {
+    const required = session.tasks.find(entry => entry.id === id);
+    return required?.key || required?.task || id;
+  });
+  const status = task.queued ? "teamQueued" : taskStatus[task.state];
+  const name = bot?.name || task.role || task.owner;
+  const title = task.key ? name + " · " + task.key : name;
+  const fields = [
+    ["teamDepends", prerequisites?.join(", ")],
+    ["teamFiles", checkpoint?.files?.join(", ")],
+    ["teamDecisionLog", checkpoint?.decisions],
+    ["teamVerification", checkpoint?.verification],
+    ["teamQuestions", checkpoint?.questions],
+    ["teamNext", checkpoint?.next],
+  ] as const;
+  return <Disclosure theme={theme} title={title} icon="ListChecks" summary={t(status)}>
+    <ModalText theme={theme} wrap>{task.task}</ModalText>
+    {binding && <Muted theme={theme}>{[bot?.hostLabel ?? binding.hostId, binding.provider].filter(Boolean).join(" · ")}</Muted>}
+    {binding?.previousAgentId && <Muted theme={theme}>{t("teamRecovered")}</Muted>}
+    {checkpoint && <>
+      <Muted theme={theme}>{new Date(checkpoint.at).toLocaleString(locale)}</Muted>
+      <ModalText theme={theme} wrap>{checkpoint.summary}</ModalText>
+    </>}
+    {fields.map(([key, value]) => value && <ReadField key={key} theme={theme} label={t(key)}>
+      <ModalText theme={theme} wrap>{value}</ModalText>
+    </ReadField>)}
+    {(binding?.cwd || checkpoint?.branch || checkpoint?.commit) && <Disclosure theme={theme}
+      title={t("teamCheckout")} icon="GitBranch" summary={binding?.projectId} compactSummary>
+      <ModalText theme={theme} wrap>{[checkpoint?.branch ?? binding?.branch, checkpoint?.commit, binding?.cwd].filter(Boolean).join("\n")}</ModalText>
+    </Disclosure>}
+    {task.reason && <Status theme={theme} text={task.reason === "teamConflict" ? t("teamConflict") : task.reason} />}
+  </Disclosure>;
+}
+
+function TeamHistory({ theme, hostId, team, bots, navigate }: Props & { team: Team; navigate(main: string): void }) {
+  const { t, locale } = useTranslation(messages);
+  const call = useTeamCall();
+  const { run, pending, error, label } = useTeamActions(hostId);
+  const history = useQuery({
+    queryKey: ["teams", hostId, "history", team.id],
+    queryFn: async () => {
+      const result = await call(hostId, { op: "history", id: team.id });
+      if (result.error || !result.sessions) throw Error(result.error ?? "teamUnavailable");
+      return result.sessions.filter(session => session.team === team.id);
+    },
+    retry: false, refetchInterval: 5_000,
+  });
+  async function enter(main?: string) {
+    const result = await run(main ? { op: "resume", main } : { op: "fresh", id: team.id });
+    if (result?.main) navigate(result.main);
+  }
+  if (history.isPending) return <ModalLoading theme={theme} label={t("loading")} />;
+  if (history.isError) return <ModalState theme={theme} text={label(history.error)} icon="CircleAlert" error>
+    <Button theme={theme} primary label={t("retry")} busy={history.isFetching} onPress={() => void history.refetch()} />
+  </ModalState>;
+  const fresh = <Button theme={theme} icon="Plus" label={t("teamFresh")} disabled={pending} onPress={() => void enter()} />;
+  return <View style={{ gap: 12 }}>
+    {history.data.length ? <ActionBar>{fresh}</ActionBar>
+      : <ModalState theme={theme} text={t("teamHistoryEmpty")} icon="History">{fresh}</ModalState>}
+    {history.data.map(session => {
+      const status = session.closed ? t("teamClosed") : session.paused ? t("paused")
+        : session.running || session.tasks.some(task => task.state === "working") ? t("teamWorking")
+        : t("teamTaskCount", { count: session.tasks.length });
+      const created = session.createdAt ?? session.bubbles?.[0]?.at;
+      const time = created ? new Date(created).toLocaleString(locale) : session.main.slice(0, 8);
+      const title = session.tasks[0]?.task ? taskTitle(session.tasks[0].task) : team.name + " · " + time;
+      return <Disclosure theme={theme} key={session.main} title={title}
+        icon="MessagesSquare" summary={status} compactSummary>
+        {!!session.tasks.length && <Muted theme={theme}>{time}</Muted>}
+        {session.previousMain && <Muted theme={theme}>{t("teamRecovered")}</Muted>}
+        {session.tasks.map(task => <TaskDetails key={task.id} {...{ theme, bots, task, session }} />)}
+        <ActionBar>
+          {!session.closed && !session.paused && session.tasks.some(task => task.state === "working") &&
+            <Button theme={theme} label={t("pause")} disabled={pending} onPress={() => void run({ op: "pause", main: session.main })} />}
+          <Button theme={theme} primary label={t(session.paused ? "resume" : "teamContinueDiscussion")} disabled={pending}
+            onPress={() => void enter(session.main)} />
+        </ActionBar>
+      </Disclosure>;
+    })}
+    <Status theme={theme} text={error} />
+  </View>;
+}
+
+export function TeamEditor({ theme, bots, hostId, team, draft, close, open, addBot, starterTab, navigate }: Props & {
   starterTab?: StarterTab; team?: Team; draft?: Draft; close(): void; open(id: string): void; addBot(): void;
+  navigate?(id: string): void;
 }) {
   const { t } = useTranslation(messages);
   const { inset } = useUiMetrics();
   const { sessions, run, error, setError, label, pending, teams } = useTeams(hostId);
   const data = useAssistantData();
-  const [tab, setTab] = useState<"starterTeam" | "starters" | "memory">(starterTab ? "starters" : "starterTeam");
+  const [tab, setTab] = useState<"starterTeam" | "starters" | "memory" | "teamHistory">(starterTab ? "starters" : "starterTeam");
   const [visited, visit] = useState(!!starterTab);
   const initial = draft ?? team;
   const [editingVersion] = useState(initial?.version);
   const [profile, set] = useState<TeamProfile>(() => ({
     name: initial?.name ?? "", instructions: initial?.instructions ?? "",
     members: initial?.members ?? [], agentConfig: initial?.agentConfig,
+    concurrency: initial?.concurrency, worktrees: initial?.worktrees,
   }));
   function update(fields: Partial<TeamProfile>) {
     setError("");
@@ -328,9 +452,10 @@ export function TeamEditor({ theme, bots, hostId, team, draft, close, open, addB
   const [confirm, ask] = useState<"archive" | "remove" | "restore" | undefined>(team?.archivedAt ? "restore" : undefined);
   const nameRef = useRef<TextInput>(null),
     rulesRef = useRef<TextInput>(null);
-  const available = bots.filter((b) => !b.archivedAt);
+  const available = bots.filter(b => !b.archivedAt && (!b.offline || members.includes(b.id)));
   const searchTerm = query.trim().toLowerCase();
-  const filtered = selection && searchTerm ? available.filter(b => b.name.toLowerCase().includes(searchTerm)) : available;
+  const filtered = selection && searchTerm ? available.filter(b =>
+    [b.name, b.hostLabel, ...b.capabilities ?? []].join(" ").toLowerCase().includes(searchTerm)) : available;
   const removed = team?.members.filter((id) => !members.includes(id)) ?? [];
   const duplicate = teams?.find((x) => x.name === name.trim() && x.id !== team?.id);
   const start = () => {
@@ -391,12 +516,18 @@ export function TeamEditor({ theme, bots, hostId, team, draft, close, open, addB
       }}
     >
       <Modal.Content contentContainerStyle={{ paddingHorizontal: inset, paddingVertical: 20, gap: 12 }}>
-        {team && !selection && !confirm && <SettingsTabs theme={theme} tabs={["starterTeam", "starters", "memory"] as const}
+        {team && !selection && !confirm && <SettingsTabs theme={theme} tabs={["starterTeam", "starters", "memory", "teamHistory"] as const}
           selected={tab} label={t} onSelect={value => { if (value === "starters") visit(true); setTab(value); setError(""); }} />}
         {team && visited && <View style={{ display: tab === "starters" ? "flex" : "none" }}>
           <StarterSettings {...{ theme, hostId, close }} owner={"team:" + team.id} initial={starterTab} />
         </View>}
-        {tab === "starters" ? null : tab === "memory" && team ? (
+        {tab === "starters" ? null : tab === "teamHistory" && team ? (
+          <TeamHistory {...{ theme, bots, hostId, team }} navigate={main => {
+            close();
+            if (navigate) navigate(main);
+            else open(team.id);
+          }} />
+        ) : tab === "memory" && team ? (
           <TeamMemory theme={theme} id={"team:" + team.id} hostId={hostId} />
         ) : selection ? (
           <>
@@ -502,6 +633,13 @@ export function TeamEditor({ theme, bots, hostId, team, draft, close, open, addB
             )}
             <Field theme={theme} inputRef={rulesRef} label={t("teamInstructions")} value={instructions}
               multiline maxLength={16000} placeholder={t("teamHint")} onChangeText={instructions => update({ instructions })} />
+            <Disclosure theme={theme} title={t("teamWorkPolicy")} icon="GitBranch" narrow={inset === 16}
+              summary={profile.concurrency ? String(profile.concurrency) : t("roleUnlimited")}>
+              <ConcurrencyField theme={theme} team value={profile.concurrency} disabled={pending}
+                onChange={concurrency => update({ concurrency })} />
+              <SettingsSwitch label={t("teamWorktrees")} value={profile.worktrees ?? true} disabled={pending}
+                onValueChange={worktrees => update({ worktrees })} />
+            </Disclosure>
             <BotAgentSettings {...{ theme, data, hostId, pending }} title={t("teamModel")} defaultsHint={t("teamModelHint")}
               config={profile.agentConfig} onChange={agentConfig => update({ agentConfig })} />
             <ActionBar
@@ -538,7 +676,7 @@ export function TeamEditor({ theme, bots, hostId, team, draft, close, open, addB
   );
 }
 
-type RowProps = PluginTimelineItemProps<z.infer<typeof teamRow>> & { navigate: (id: string) => void };
+type RowProps = PluginTimelineItemProps<z.infer<typeof teamRow>> & { navigate: (id: string, hostId?: string) => void };
 function Review({ theme, title, status, children, actions }: {
   theme: Theme; title: string; status: string; children: ReactNode; actions?: ReactNode;
 }) {
@@ -560,7 +698,7 @@ function Profile({ theme, profile, bots }: { theme: Theme; profile: TeamProfile;
           {profile.name}
         </ModalText>
         <Muted theme={theme}>
-          {t("teamLocal", { count: profile.members.length })}
+          {t("teamMemberCount", { count: profile.members.length })}
         </Muted>
       </View>
     </View>
@@ -672,7 +810,10 @@ function DraftCard({ theme, host, agentId, item, navigate, bots }: RowProps & { 
                   theme={theme}
                   bots={bots}
                   ids={bots.filter((b) => !b.archivedAt && missing.includes(b.name)).map((b) => b.id)}
-                  status={(id) => [bots.find((b) => b.id === id)?.delegationNote, host.label].filter(Boolean).join(" · ")}
+                  status={id => {
+                    const bot = bots.find(b => b.id === id);
+                    return [bot?.delegationNote, bot?.hostLabel ?? host.label].filter(Boolean).join(" · ");
+                  }}
                   toggle={(id) => {
                     edit(true);
                     choose(id);
@@ -990,15 +1131,23 @@ function TeamActions({ theme, session, team, bots, open, hostId, latest }: Props
     { run, error, pending, offline } = useTeams(hostId);
   const { tasks: work, main, children, approvals } = session;
   const issues = work.filter((x) => !["working", "complete", "stopped"].includes(x.state));
-  const available = issues.length ? team.members.filter(id => bots.some(b => b.id === id && !b.archivedAt)) : [];
+  const available = team.members.filter(id => bots.some(b => b.id === id && !b.archivedAt && !b.offline));
+  const transferLabel = (id: string) => {
+    const bot = bots.find(bot => bot.id === id)!;
+    const name = [bot.name, id.startsWith("host:") && (bot.hostLabel || bot.hostId)].filter(Boolean).join(" · ");
+    return t("teamTransfer", { name });
+  };
   return (
     <View style={{ gap: 10 }}>
-      {!team.archivedAt && work.filter(task => task.state === "stopped").map(task => (
+      {!team.archivedAt && !session.paused && work.filter(task => task.state === "stopped").map(task => (
         <View key={task.id} style={row}>
           <View style={{ flex: 1 }}><ModalText theme={theme} muted numberOfLines={1}>
             {bots.find(b => b.id === task.owner)?.name} · {task.task}
           </ModalText></View>
-          <Button theme={theme} label={t("teamResume")} disabled={offline || pending}
+          {!offline && !pending && available.some(id => id !== task.owner) && <TeamMenu theme={theme} more
+            items={available.filter(id => id !== task.owner).map(target => [transferLabel(target), "ArrowRight",
+              () => void run({ op: "retry", id: task.id, main, target, version: task.revision })])} />}
+          <Button theme={theme} label={t("teamResume")} disabled={offline || pending || !available.includes(task.owner)}
             onPress={() => run({ op: "retry", id: task.id, main, version: task.revision })} />
         </View>
       ))}
@@ -1043,7 +1192,6 @@ function TeamActions({ theme, session, team, bots, open, hostId, latest }: Props
         const alternatives = task.state === "uncertain" ? [] : available.filter(id => id !== task.owner);
         const retry = (target?: string) =>
           run({ op: lost ? "rebuild" : "retry", id: task.id, main, target, version: task.revision });
-        const transferLabel = (id: string) => t("teamTransfer", { name: bots.find((b) => b.id === id)!.name });
         const transfer = canRetry ? undefined : alternatives[0];
         const options = transfer === undefined ? alternatives : alternatives.filter(id => id !== transfer);
         return (
@@ -1081,7 +1229,7 @@ function TeamActions({ theme, session, team, bots, open, hostId, latest }: Props
               {bots.find((b) => b.id === task.owner)?.name} · {task.task}
             </ModalText>
             <ModalText theme={theme} muted>
-              {lost ? t("teamRebuildHint") : task.reason === "teamUnfinished" || task.reason === "teamInvalid"
+              {lost ? t("teamRebuildHint") : task.reason === "teamUnfinished" || task.reason === "teamInvalid" || task.reason === "teamConflict"
                 ? t(task.reason) : task.reason}
             </ModalText>
           </Review>
@@ -1102,7 +1250,7 @@ export function TeamRow(props: RowProps & { intro(team: Team): ReactNode }) {
   const assistant = useAssistantData(),
     hosts = useHosts();
   const list = useAssistantList(assistant, host.id, hosts);
-  const bots = (list.data?.bots ?? []).filter((b) => (b.hostId ?? host.id) === host.id);
+  const bots = teamBots(list.data?.bots ?? [], host.id, host.id, hosts);
   const { sessions, teams, run, error } = useTeams(host.id);
   const d = sessions?.find((s) => s.main === main),
     team = teams?.find((t) => t.id === d?.team);
@@ -1129,7 +1277,7 @@ export function TeamRow(props: RowProps & { intro(team: Team): ReactNode }) {
   }, [composer, focused, post, d?.unread, main]);
   async function open(target: string) {
     const r = await run({ op: "child", main, id: postId ?? id, target });
-    if (r?.main) navigate(r.main);
+    if (r?.main) navigate(r.main, r.childHostId);
   }
   if (kind === "draft") return <DraftCard {...props} bots={bots} />;
   if (kind === "intro") return team ? props.intro(team) : null;

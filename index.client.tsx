@@ -98,8 +98,8 @@ export default function contribute(client: PluginClientContext) {
       Component: props => <QueryClientProvider client={cache}><Card {...props} /></QueryClientProvider>,
     });
   }
-  const navigate = (serverId: string) => (agentId: string) =>
-    client.openScreen({ screenId: "open-chat", params: { agentId, serverId } });
+  const navigate = (serverId: string) => (agentId: string, targetHostId = serverId) =>
+    client.openScreen({ screenId: "open-chat", params: { agentId, serverId: targetHostId } });
   const removeStarters = client.addTimelineRenderer({
     kind: STARTER_ROW, version: 1, schema: starterRow,
     Component: props => <QueryClientProvider client={cache}><UiMetrics compact={props.layout.compact || props.layout.platform !== "web"}>

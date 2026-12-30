@@ -1,6 +1,10 @@
 import { MEMORY_CATEGORIES, type Memory, type MemoryCategory } from "../shared/bots.ts";
 
-export type MemoryFilter = "all" | "pinned" | MemoryCategory | "archived";
+export type MemoryFilter = "all" | "pinned" | MemoryCategory | "archived" | "review";
+
+export function isMemoryProposal(item: Pick<Memory, "archived" | "tags">) {
+  return item.archived && item.tags.includes("review");
+}
 
 export function isMemoryExpired(item: Pick<Memory, "expiresAt">, nowMs = Date.now()) {
   if (!item.expiresAt) return false;
@@ -18,11 +22,13 @@ export function countMemoryFilters(memories: Memory[]): Record<MemoryFilter, num
     experience: 0,
     rules: 0,
     archived: 0,
+    review: 0,
   };
   const nowMs = Date.now();
   for (const item of memories) {
     if (item.archived || isMemoryExpired(item, nowMs)) {
       counts.archived++;
+      if (isMemoryProposal(item)) counts.review++;
       continue;
     }
     counts.all++;
@@ -37,7 +43,9 @@ export function filterMemories(memories: Memory[], filter: MemoryFilter, query: 
   const nowMs = Date.now();
   return memories.filter((item) => {
     const inactive = item.archived || isMemoryExpired(item, nowMs);
-    if (filter === "archived") {
+    if (filter === "review") {
+      if (!isMemoryProposal(item)) return false;
+    } else if (filter === "archived") {
       if (!inactive) return false;
     } else {
       if (inactive) return false;

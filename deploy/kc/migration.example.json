@@ -1,0 +1,15 @@
+{
+  "vault": "stage",
+  "server": "",
+  "acceptedGaps": [],
+  "sources": [
+    { "id": "profile", "kind": "personal", "owner": "demo", "scope": "personal:demo", "file": "exports/preferences.md" },
+    { "id": "checklist", "kind": "procedure", "owner": "demo", "scope": "personal:demo", "file": "exports/checklist.md" },
+    { "id": "architecture", "kind": "repo", "owner": "demo", "scope": "project:forest", "file": "exports/PROFILE.md" },
+    { "id": "engineering", "kind": "coding", "owner": "demo", "scope": "experience:engineering" },
+    { "id": "briefs", "kind": "work", "owner": "demo", "scope": "knowledge:briefs" },
+    { "id": "assistant", "kind": "bot", "owner": "primary", "scope": "primary", "file": "exports/bots/primary/memories.json" },
+    { "id": "embedded", "kind": "legacy", "owner": "primary", "scope": "primary", "file": "exports/assistants.json" },
+    { "id": "planning", "kind": "team", "owner": "83133559-a269-440a-80ea-33bfe6331318", "scope": "team:83133559-a269-440a-80ea-33bfe6331318", "file": "exports/team-memory/83133559-a269-440a-80ea-33bfe6331318/memories.json" }
+  ]
+}

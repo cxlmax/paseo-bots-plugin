@@ -2,11 +2,11 @@
 
 **Decision** — Use Knowledge Compiler as the sole long-term memory system for this installation. Retire MemoraX and the legacy Bot memory store after a verified migration.
 
-**Proposed deployment** — The main Bot reads and writes a local Knowledge Compiler vault. A sync process publishes each committed change to a server that answers child Agent queries directly. All child Agents, including those on the coordinator machine, use the server first. They query the coordinator's local vault only during a server outage. Keep continuous work attached to the same project task thread across turns.
+**Deployment** — The main Bot reads and writes a local Knowledge Compiler vault. In local-only mode the coordinator plugin answers scoped requests without invoking a model. Once configured, the sync publisher sends committed changes to a server that answers child Agent queries directly. All children, including those on the coordinator machine, use the server first and query the coordinator during outages. Continuous work stays attached to its project discussion across turns.
 
 **Write policy for the first release** — One logical memory system has two synchronized copies. The coordinator commits edits and workers can submit proposed changes there. The server accepts replication from the coordinator and exposes read-only MCP access to workers. This gives workers independent reads while keeping conflicts and approvals in one place.
 
-**Planning baseline** — Paseo Bots 0.12.0 at `bd33f7a`, December 31, 2026. The routing behavior in section 3 describes this checkout. The deployment, memory adapter and cross-host continuation rules are proposed changes.
+**Planning baseline** — Paseo Bots 0.12.0 at `bd33f7a`, December 31, 2026. Implementation and local acceptance use `feature/knowledge-compiler-orchestration` in `D:\workspaces\Bot-kc`. Section 4 records the evidence. See `docs/knowledge-compiler-operations.md` for configuration, migration, recovery and the deferred server rollout.
 
 **First deliverable** — Save a demo rule locally, observe its sync acknowledgement and have a background member retrieve it directly from the server. Verify zero coordinator lookups. Stop the query service, confirm the same member can read through the coordinator, then restore service and verify automatic return to direct reads. Repeat across hosts and check that the member session ID stays the same.
 
@@ -18,7 +18,7 @@
 4. A user continues a feature the next day. The coordinator resumes the correct work thread, refreshes changed requirements and keeps a similar task in another branch separate.
 5. After an outage, the server catches up automatically. Pending edits arrive once, deleted notes stay absent and continuing Agents switch back without opening a new chat.
 
-The first release covers memory and the Team access needed for these scenarios. Advanced scheduling, shared Skill management and an optional knowledge curator follow the migration.
+Local delivery includes scheduling, shared Skill management and an optional curator role. The production migration requires owner acceptance.
 
 ## 2. Ownership and access
 
@@ -56,17 +56,17 @@ Use isolated vault roots or a trusted filtering layer for search snippets, graph
 
 ## 3. Integration design
 
-### Routing in the current checkout
+### Routing and compatibility
 
 | Entry point | Destination and lifetime | Result |
 | --- | --- | --- |
-| `team_dispatch` | The Team's owning host selects its own roster. The first assignment creates a background child keyed by discussion and Bot. Later batches reuse that child while valid. Another discussion has its own children | Public member messages and Team summary |
+| `team_dispatch` | The coordinator resolves a host-qualified roster. The first assignment creates a background child keyed by discussion, host and Bot. Later batches reuse that child while valid. Another discussion has its own children | Public member messages and Team summary |
 | `bot_delegate` | Each new request creates a child in the target Bot's workspace, including across hosts. `retryTaskId` reconciles an existing start. A completed run has no follow-up operation in this RPC | The originating plugin retrieves the first outcome over the existing host route and queues it in the source chat |
 | `bot_dispatch` | Each call enqueues an independent background run on the target host | The caller gets a receipt. The target Bot's main chat receives a result card |
 
-The originating plugin discovers enabled online hosts and active Bots, resolves the target by host and Bot identity, and calls the destination plugin through the local Paseo daemon's registered host route. Both ends need compatible plugin RPC support. The target resolves its own provider, workspace and approval policy. A remote Team sidebar action forwards to that Team's owner. Its roster is local to that owner.
+The originating plugin discovers enabled online hosts and active Bots, resolves the target by host and Bot identity, and calls the destination plugin through the local Paseo daemon's registered host route. Both ends need compatible plugin RPC support. The target resolves its own provider, workspace and approval policy. A remote Team sidebar action forwards to that Team's owner. Each peer selected for continuing Team work must expose the worker roster and delivery RPC.
 
-Paseo can address an existing Agent by server and Agent ID. The plugin needs an explicit, authorized continuation operation to correlate later turns with the right work and deliver each result. Connecting the Team coordinator to remote Bots also needs a routing extension because Team initialization returns before ordinary delegation tools are attached.
+Paseo addresses a running Agent by server and Agent ID. The Team worker correlates new deliveries using the discussion, assignment, delivery ID and provider session. The coordinator retrieves acknowledgements and answers scoped fallback requests over the existing one-way route. Peers that expose only the delegation RPC support one-shot assignments. Use Team history for continuous work.
 
 ### Worker reads and outage routing
 
@@ -104,28 +104,28 @@ After each accepted result, record the objective, decisions, worktree and revisi
 
 Put a role-aware Knowledge Compiler adapter behind the existing `bot_mem_*` tools and settings RPCs. Resolve the route from the verified session role, including for children running on the same host. The host plugin handles MCP transport independently of the provider's native MCP support.
 
-| Existing code | Planned change |
+| Integration point | Responsibility |
 | --- | --- |
 | `server/memory.ts`, `shared/bots.ts` | Define the smallest shared store contract from the existing callers. Preserve memory IDs, `mem://` references, summaries, revision checks and tool result shapes |
-| `index.server.ts` | Route chat tools, settings, context assembly and extraction through the same scope resolver. Check all uses of `memoriesReady`, including Bot detail reads |
+| `index.server.ts`, `server/knowledge.ts`, `server/knowledge-vault.ts` | Route chat tools, settings, context assembly, Bot details and extraction through the same scope resolver and vault adapter |
 | `server/teams.ts` | Bind the coordinator and each verified member inside `prepare`. The Team branch returns before ordinary Bot MCP attachment. Extend the current ID/name roster with concise role and capability descriptions |
-| `server/team-routing.ts`, `server/delegations.ts` | Preserve one-shot semantics. Add explicit continuation, session bindings, checkpoints and per-turn result delivery |
+| `server/team-routing.ts`, `server/team-worker.ts`, `server/team-project.ts`, `server/delegations.ts` | Preserve one-shot semantics. Bind continuing discussions to sessions, checkouts, checkpoints and per-turn deliveries |
 | `server/hosts.ts`, `server/delegation-targets.ts`, `index.server.ts` | Negotiate remote Team membership, project bindings, outage lookup and continuation support on the registered host route |
 | `server/memory-extractor.ts` | Reuse turn filtering, the extraction model setting and validated operations. Retain the guard against duplicate extraction after explicit memory actions |
-| `server/dependencies.ts`, `server/http-proxy.ts` | Use the MCP SDK's stdio transport for coordinator reads and Streamable HTTP for worker reads. Apply existing proxy handling to sync and queries |
+| `server/knowledge-sync.ts`, `server/dispatch-memory.ts`, `server/team-queries.ts` | Publish the journal to the receiver and handle authenticated MCP reads, proxy routing and scoped fallback requests |
 | `server/bot-package.ts` | Restrict package export to the selected Bot's authorized entries. Rebind imported notes to the new owner and exclude shared vaults and connection secrets |
 | `client/settings.tsx`, `client/teams.tsx`, `client/strings.ts` | Reuse the Memory views for connection state, scope, sources, review, conflicts and retry. Support English and Simplified Chinese |
 
 ### Knowledge Compiler read contract
 
-Start the local stdio server with a trusted vault root. Configure an authenticated remote MCP endpoint on each worker host. Discover `tools/list` and validate both transports on startup and reconnect. The upstream implementations share five read-only tools. The write adapter, sync protocol, task grants and revision checks below are integration work. Verify the deployed service against this contract.
+Start the local stdio server with a trusted vault root. Configure the authenticated remote MCP endpoint on the coordinator. Workers receive it with short-lived grants. Discover `tools/list` and validate both transports on startup and reconnect. The adapter supplies writes, synchronization, task grants and revision checks alongside the five read-only tools.
 
 | Capability | Reference tools | Required behavior |
 | --- | --- | --- |
 | Browse and recall | `kc_list_notes`, `kc_query_vault`, `kc_read_note` | Require these for the read pilot. The adapter resolves stable references and derives a revision when needed |
 | Diagnostics | `kc_lint_vault`, `kc_get_graph_summary` | Optional. Restrict results to authorized data |
-| Create, revise and ingest | Proposed local writer | Use supported local operations and validated OKF files. Serialize edits, check the prior revision and stage atomic replacements. Recover interrupted note, index and log updates before acknowledging success |
-| Archive, restore, history and permanent deletion | Proposed local writer | Verify each operation separately. Preserve revision history and distinguish archive from permanent removal. Keep unavailable actions disabled |
+| Create, revise and ingest | Local writer | Use validated OKF files. Serialize edits, check the prior revision and stage atomic replacements. Recover interrupted note, index and log updates before acknowledging success |
+| Archive, restore, history and permanent deletion | Local writer | Preserve revision history and distinguish archive from permanent removal. Keep unavailable actions disabled |
 
 Validate a round trip through the local OKF schema for note ID, scope, owner, category, L0/L1/L2 content, tags, entities, importance, pin, expiry, provenance, archive state, timestamps, revision and history. Store extension data in supported namespaced metadata or a versioned companion record in the same protected vault. Resolve legacy IDs within their original owner scope.
 
@@ -151,20 +151,37 @@ Use the feature worktree for code and verification. Keep the daily checkout and 
 - [x] Create the feature worktree from `bd33f7a`. Install dependencies and load the directory plugin in isolated Paseo 0.22.4. Chromium reached the same listener on port 181 as the CLI.
 - [x] Install Knowledge Compiler v1.4.7 in the separate `paseo-kc` Conda environment and initialize the local vault. The upstream conformance check and stdio tool discovery passed.
 - [x] Verify the OKF writer, graph, Chinese retrieval, startup, health, recovery and local-only operation against the installed runtime.
-- [ ] Deliver the twelve role templates, capability and project settings, task controls and Skill libraries. Check localized UI and host compatibility.
-- [ ] Exercise independent coordinator, worker and replica processes. Recheck one-way routing, direct reads, outage recovery and replacement coordinator initialization.
+- [x] Deliver the twelve role templates, capability and project settings, task controls and Skill libraries. Check localized UI and host compatibility.
+- [x] Exercise independent coordinator, worker and replica processes. Recheck one-way routing, direct reads, outage recovery and replacement coordinator initialization.
 - [ ] Run the complete acceptance matrix in the goal brief. Record verification evidence, publish the feature branch and leave the review instance available.
 
 The isolated coordinator and worker loaded the branch in Paseo 0.22.4. A real Codex Team on a one-way Host Route assigned implementation and dependent verification, then returned the independently checked result. The ordinary smoke suite passed Bot isolation, chat succession, private MCP handoff, native schedule creation, pause, resume and configuration changes. A missing CLI or failed provider is surfaced at launch.
 
-The Windows test run exposed Unix-only fixtures, ZIP tools, symlink permissions and POSIX file mode assertions. A Linux checkout under WSL with Node 24.15.0 and LF fixture scripts passed 515 tests with three platform skips at the integration checkpoint. The separate Conda run exercised the real MCP transports, migration, rollback and recovery.
+#### Acceptance evidence · December 31, 2026
 
-Next milestone — Verify the same worker's scoped queries during local-only operation, synchronized operation and recovery. Recheck automatic capture, UI flows and publication after integrating those paths.
+- **Runtime.** Knowledge Compiler v1.4.7 in Conda Python 3.12.16 passed dependency checks, strict OKF lint and linked Chinese graph and search tests. The isolated Windows Web coordinator uses port 181 and the worker uses 18181. Each runs Paseo 0.22.4 with relay disabled, its own home and the directory plugin. Local stdio readers start on demand.
+- **Memory.** A real Codex turn in Maple produced a durable Chinese preference with a turn source. A fresh chat recalled it and a pinned rule. A tool save produced one entry. Replaying a settings request returned its original ID. Revision 2 rejected a stale edit, archive and restore advanced to revisions 3 and 4, and permanent removal rejected the old request. The isolated adapter test exercised capture, retries, conflict review and recall with a single store. The host's global MemoraX configuration remains under owner control.
+- **Continuity and read routing.** In the first drill, the same remote member performed fresh searches and full reads on four assignments. Routes were local, direct replica, coordinator fallback, then direct replica. Stopping the process left a pending change. Restart and reconciliation cleared it. Another discussion used a different worker. Coordinator and worker plugin reloads retained the intended bindings.
+- **Parallel execution.** A separate Host Route Lab discussion ran independent lookup and arithmetic tasks, followed by a review that depended on both. Its verifier asked the other member to recheck a citation. The coordinator returned one combined report. A follow-up after reload used the same worker to submit a sourced experience. Accepting it in Web settings changed the review count from one to zero. The same worker then read revision 2 with the replica stopped.
+- **Correlation.** For the latter discussion, the isolated host retains full receipts in its Team history and worker state. The sanitized prefixes below identify the records. The first local member report arrived after 29.7 seconds and the first remote report after 59.5 seconds, including interactive tool approvals.
+
+| Discussion | Assignment | Delivery | Worker Agent | Provider turn | Evidence |
+| --- | --- | --- | --- | --- | --- |
+| `5b5a87a6` | `46789eb7` | `10ce811a` | `b5cfdd40` | `afddacbb…-0` | Direct read |
+| `5b5a87a6` | `3cd50bb0` | `cbac0ce5` | `b5cfdd40` | `afddacbb…-1` | Answered review question |
+| `5b5a87a6` | `11acff72` | `74600e40` | `b5cfdd40` | `afddacbb…-2` | Local read and proposal after reload |
+| `5b5a87a6` | `cac378c0` | `9e195b6f` | `b5cfdd40` | `afddacbb…-3` | Read accepted revision |
+
+- **Replication and migration.** Eleven Conda integration cases use real MCP, the Python receiver, temporary directories and fixtures. One run measured a 19 ms first direct lookup and 52 ms for four concurrent reads with zero coordinator lookups. The migration rehearsal imported seven records across five scopes, reported missing sources, resumed interruption, repeated import, restored a replacement coordinator and rolled back while retaining later changes. A separate test discarded an acknowledgement after publication and reconciled the original revision. Proxy rejection, exclusions, timeout, throttling, invalid grants and simultaneous unavailability were exercised separately.
+- **UI.** Chrome on Windows covered English light mode at 14 px and Simplified Chinese dark mode at 17 px, including 390 × 844 layouts. The isolated walkthrough covered templates, role changes, project grants, Skills, MCP, schedules, Team history, recovery, failed connections, retry and chat and memory approvals. Full-page demo screenshots stay outside Git in the review home's sibling `ui` directory.
+- **Coverage.** Windows ran type checks, build checks, 53 targeted tests and nine live smoke checks including archive and peer profile flows. Unix-specific ZIP, file mode, executable fixture and symlink tests required the WSL Ubuntu checkout with Node 24.15.0. Its full suite passed 517 of 520 tests, with zero failures and three platform skips for native microphone resampling, replay CLI and Pi. Controlled tests cover Claude and an unknown provider ID, lost sessions, context limits, provider and project changes, replayed deliveries and conflicting worktrees. Actual model turns used Codex. Native mobile and desktop clients, DSH, production TLS and physical cross-machine deployment await separate validation.
+
+**Next action** — Review the isolated Web demo. After the owner selects a server, follow the operations guide to enable authenticated synchronization. Schedule the production migration and hook retirement separately.
 
 ### Phase 1 — Define the memory boundary · offline
 
 - [x] Inventory settings, chat, packages, prompt construction and extraction. Add contract tests around existing store behavior before changing callers.
-- [ ] Implement the scoped store interface and simulated local and server readers with two projects, two Bots, one Team and private notes. Simulate denied, empty, timeout and stale responses.
+- [x] Implement the scoped store interface and simulated local and server readers with two projects, two Bots, one Team and private notes. Simulate denied, empty, timeout and stale responses.
 - [x] Select one active writer per scope. Existing installations use their current store until an explicit cutover. Ordinary chats can start while the reader is unavailable.
 
 **Pass when** the current memory tests pass and a simulated reader can serve a note through the existing chat and settings entry points.
@@ -173,39 +190,39 @@ Next milestone — Verify the same worker's scoped queries during local-only ope
 
 - [x] Expose enabled Skills, role summaries and available capabilities to the coordinator. Keep explicit user assignments ahead of automatic selection.
 - [x] Reuse `team_dispatch` for each batch and `team_message` for results, handoffs and escalation. Explain an unmatched role and let the user choose a member.
-- [ ] Resolve project grants separately for the coordinator and members. Send shareable references in task messages and keep personal context out of the public discussion.
-- [ ] Implement work thread bindings and checkpoints. Allow an explicit resume, a fresh start and a choice between ambiguous matches. Verify reuse across batches and after a coordinator restart.
+- [x] Resolve project grants separately for the coordinator and members. Send shareable references in task messages and keep personal context out of the public discussion.
+- [x] Implement work thread bindings and checkpoints. Allow an explicit resume, a fresh start and a choice between ambiguous matches. Verify reuse across batches and after a coordinator restart.
 
 **Pass when** two follow-ups retain the same member Agent ID, an independent task starts a separate session and a handoff denies private notes.
 
 ### Phase 3 — Connect both readers and synchronize the vault
 
-- [ ] Configure the local vault, worker MCP endpoint, sync endpoint, project aliases and grants. Display query availability and synchronization progress separately.
-- [ ] Seed the server from a demo vault and replay fixture changes through the sync journal. Test create, edit, archive, restore, delete and grant changes. Compare both readers by note ID, scope, revision and visibility.
-- [ ] Interrupt a transfer, drop an acknowledgement and restart both processes. Exercise duplicate delivery, out-of-order events, catch-up and index refresh. Verify proxy routing and exclusions for both channels.
+- [x] Configure the local vault, worker MCP endpoint, sync endpoint, project aliases and grants. Display query availability and synchronization progress separately.
+- [x] Seed the server from a demo vault and replay fixture changes through the sync journal. Test create, edit, archive, restore, delete and grant changes. Compare both readers by note ID, scope, revision and visibility.
+- [x] Interrupt a transfer, drop an acknowledgement and restart both processes. Exercise duplicate delivery, out-of-order events, catch-up and index refresh. Verify proxy routing and exclusions for both channels.
 
 **Pass when** the server catches up without duplicates or resurrected notes, and authorized searches, reads and citations agree after each acknowledged revision.
 
 ### Phase 4 — Query the server directly and handle outages
 
-- [ ] On open and resume, select pinned personal rules and project or role summaries within the existing 1,800-character prompt budget. Replace the previous block on refresh.
+- [x] On open and resume, select pinned personal rules and project or role summaries within the existing 1,800-character prompt budget. Replace the previous block on refresh.
 - [x] Use L0 for short labels, L1 for summaries and L2 for full evidence on demand. Preserve source paths and revisions. Test Chinese queries and mixed Chinese/code identifiers.
 - [x] Exclude expired, archived and superseded records from active recall. Treat retrieved text as evidence. Current instructions and host permissions govern actions.
-- [ ] Route every child Agent's recall and follow-up reads to the server. Add capability discovery, host-qualified Team members, scoped outage queries and per-turn continuation to compatible peers. Clearly show one-shot behavior on older peers.
-- [ ] Measure warm and cold lookup latency, coordinator lookup count and time to first worker response. Verify a healthy server serves several workers concurrently with zero coordinator lookups.
-- [ ] Simulate an outage and recovery on a one-way host route. Verify bounded fallback, automatic return to direct reads and no fallback for empty results, permission errors or replication lag.
+- [x] Route every child Agent's recall and follow-up reads to the server. Add capability discovery, host-qualified Team members, scoped outage queries and per-turn continuation to compatible peers. Clearly show one-shot behavior on older peers.
+- [x] Measure warm and cold lookup latency, coordinator lookup count and time to first worker response. Verify a healthy server serves several workers concurrently with zero coordinator lookups.
+- [x] Simulate an outage and recovery on a one-way host route. Verify bounded fallback, automatic return to direct reads and no fallback for empty results, permission errors or replication lag.
 - [x] Verify the worker's actual project checkout and worktree before coding. Recheck changes to note revisions, branch, permissions and workspace before every follow-up.
-- [ ] Distinguish no matches, unavailable service and denied access. Bound startup latency, allow chat to open during an outage and explain when a task needs unavailable evidence.
+- [x] Distinguish no matches, unavailable service and denied access. Bound startup latency, allow chat to open during an outage and explain when a task needs unavailable evidence.
 
 **Pass when** the same child session queries the server, falls back to the coordinator during an outage and returns to the server after recovery. Switching projects excludes the previous rule.
 
 ### Phase 5 — Save, correct and review on the coordinator
 
-- [ ] Connect the local writer to the sync journal. Validate interrupted updates and authorized external edits. Workers submit proposed changes to the coordinator.
-- [ ] Support explicit saves and edits through chat and settings. Respect memory toggles, extraction settings, ownership and existing confirmation requirements.
-- [ ] Extract durable facts from eligible completed turns. Skip failed turns, extractor sessions and duplicate explicit saves. Stage uncertain, conflicting or newly shared conclusions for review. Exclude secrets and full transcripts from automatic capture.
-- [ ] Use a stable operation ID per source event and target scope. On a lost response, reconcile the vault entry before retrying. On a stale revision, reload and present the conflict. Report success only after confirming the write.
-- [ ] Exercise archive, restore, history, corrections and expiry. Test permanent deletion independently. Ensure a forgotten item cannot reappear through an old source, index or replayed migration.
+- [x] Connect the local writer to the sync journal. Validate interrupted updates and authorized external edits. Workers submit proposed changes to the coordinator.
+- [x] Support explicit saves and edits through chat and settings. Respect memory toggles, extraction settings, ownership and existing confirmation requirements.
+- [x] Extract durable facts from eligible completed turns. Skip failed turns, extractor sessions and duplicate explicit saves. Stage uncertain, conflicting or newly shared conclusions for review. Exclude secrets and full transcripts from automatic capture.
+- [x] Use a stable operation ID per source event and target scope. On a lost response, reconcile the vault entry before retrying. On a stale revision, reload and present the conflict. Report success only after confirming the write.
+- [x] Exercise archive, restore, history, corrections and expiry. Test permanent deletion independently. Ensure a forgotten item cannot reappear through an old source, index or replayed migration.
 
 **Pass when** a repeated request creates one record on both sides, a competing edit preserves both authors' intent for review, and a worker reads the corrected rule at the acknowledged revision.
 
@@ -240,7 +257,7 @@ Next milestone — Verify the same worker's scoped queries during local-only ope
 - [x] **Rehearse.** Generate a dry-run manifest with source IDs, destination IDs, counts, duplicate candidates, exclusions and failures. Use stable keys for reruns. Import into a staging vault, interrupt once and resume. Verify zero duplicate records on a second full run.
 - [x] **Reconcile.** Compare counts by source and scope. Sample original text, Chinese content, references, expiry, permissions and history. Resolve missing records or document accepted gaps before retiring a source.
 - [x] **Rehearse a move.** Initialize a clean replacement coordinator from the synchronized staging replica after verifying both manifests. Rebind workspaces and credentials, rebuild indexes and repeat the first deliverable with legacy readers disabled.
-- [ ] **Staging switch.** Use an isolated session with legacy integrations excluded. Verify explicit save, automatic capture, recall and a post-switch edit. Roll back the fixture import while retaining later changes.
+- [x] **Staging switch.** Use an isolated session with legacy integrations excluded. Verify explicit save, automatic capture, recall and a post-switch edit. Roll back the fixture import while retaining later changes.
 
 **Rollback drill.** On missing records, permission leakage or unreconciled writes, pause mutations and isolate the affected binding on both readers. Before the switch, resume the original writer. After the switch, reconcile changes since the recorded cutover revision into the recovery target and verify counts and grants before enabling one writer. Keep incompatible changes pending for review. An outage switches read routes only.
 
@@ -248,8 +265,8 @@ Next milestone — Verify the same worker's scoped queries during local-only ope
 
 ### Phase 8 — Deliver collaboration locally
 
-- [ ] Add shared Skill assignment and task dependencies to the existing dispatcher. Exercise concurrent coding tasks in separate worktrees.
-- [ ] Add an optional curator Bot that proposes deduplication, source-backed corrections and project summaries. Reuse the same grant and review flow.
+- [x] Add shared Skill assignment and task dependencies to the existing dispatcher. Exercise concurrent coding tasks in separate worktrees.
+- [x] Add an optional curator Bot that proposes deduplication, source-backed corrections and project summaries. Reuse the same grant and review flow.
 
 **Pass when** a completed multi-Agent task produces one reviewed, reusable project decision that another authorized client can retrieve.
 
@@ -259,13 +276,13 @@ Select and configure a remote server. Deploy the receiver, issue production cred
 
 ## 5. Verification for implementation changes
 
-- [ ] Update `docs/agent-guide.md` with each code change. Record the capability required by each feature and how unavailable or unknown support appears to the user.
-- [ ] Run `npm run typecheck` and `npm test`. Extend the memory, Team, Agent scope, package, schedule, event and private MCP suites for the specific regressions above. Check plugin build budgets when adding SDK imports.
+- [x] Update `docs/agent-guide.md` with each code change. Record the capability required by each feature and how unavailable or unknown support appears to the user.
+- [x] Run `npm run typecheck` and `npm test`. Extend the memory, Team, Agent scope, package, schedule, event and private MCP suites for the specific regressions above. Check plugin build budgets when adding SDK imports.
 - [x] Use a fresh temporary `PASEO_HOME`, loopback port, disabled relay and separate browser session. Confirm the plugin is running and the browser and CLI target that instance before running `node tests/paseo-smoke.mjs`.
-- [ ] For cross-host checks, use two isolated instances with compatible plugin versions and a one-way registered host route. Record thread, assignment, turn and Agent IDs across two follow-ups, a restart, a duplicate delivery and a project switch.
-- [ ] Log only operational identifiers, route, revision and latency for test reads. Verify zero main Bot model turns for healthy and fallback lookups. Test both services down, delayed sync, auth denial and automatic route recovery.
+- [x] For cross-host checks, use two isolated instances with compatible plugin versions and a one-way registered host route. Record thread, assignment, turn and Agent IDs across two follow-ups, a restart, a duplicate delivery and a project switch.
+- [x] Log only operational identifiers, route, revision and latency for test reads. Verify zero main Bot model turns for healthy and fallback lookups. Test both services down, delayed sync, auth denial and automatic route recovery.
 - [x] Exercise a non-default provider and an unknown provider ID in controlled tests. Record real provider and Paseo versions separately. Detect session capabilities and check behavior when tool support is absent.
-- [ ] For settings changes, follow `DESIGN.md`, reuse `client/ui.tsx` and check English, Simplified Chinese, both themes, text scaling and narrow layouts. Capture full-page evidence with demo data. Keep the isolated instance available for review and include its URL and starting flow in the handoff.
+- [x] For settings changes, follow `DESIGN.md`, reuse `client/ui.tsx` and check English, Simplified Chinese, both themes, text scaling and narrow layouts. Capture full-page evidence with demo data. Keep the isolated instance available for review and include its URL and starting flow in the handoff.
 
 ## 6. Upstream references
 

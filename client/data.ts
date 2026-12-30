@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 
 import { TurboModuleRegistry, type TurboModule } from "react-native";
 import { z } from "zod";
 import { teamRpc, isTeamSidebarRequest, type TeamResult } from "../shared/teams";
+import { knowledgeRpc, type KnowledgeStatus } from "../shared/knowledge";
 import { assistantChanges, assistantRpc, teamPreview, type ChangeTarget } from "../shared/bots";
 import { messages } from "./strings";
 import { createSidebarOrder } from "./sidebar-order";
@@ -28,6 +29,7 @@ type ChangeInput = z.input<typeof assistantRpc.input>;
 type Invoke = (input: ChangeInput) => Promise<z.output<typeof assistantRpc.output>>;
 type HostInvoke = Invoke & {
   teams?(input: z.input<typeof teamRpc.input>): Promise<TeamResult>;
+  knowledge?(input: z.input<typeof knowledgeRpc.input>): Promise<KnowledgeStatus>;
   watchList?(changed: (target?: ChangeTarget) => void): () => void;
 };
 const runtimeKey = Symbol.for("personal-assistants.client.v1");
@@ -141,6 +143,7 @@ export function connectAssistantHost(client: PluginClientContext, onConnected?: 
   let disposed = false;
   const invoke = Object.assign((input: ChangeInput) => client.rpc(assistantRpc, input), {
     teams: (input: z.input<typeof teamRpc.input>) => client.rpc(teamRpc, input),
+    knowledge: (input: z.input<typeof knowledgeRpc.input>) => client.rpc(knowledgeRpc, input),
     watchList(changed: (target?: ChangeTarget) => void) {
       const stop = client.subscribe(assistantChanges, {}, ({ target }) => changed(target));
       void stop.ready.catch(() => {});
@@ -168,6 +171,14 @@ export function useTeamCall() {
   return (hostId: string, input: z.input<typeof teamRpc.input>) => {
     if (!isTeamSidebarRequest(input)) return invoke(input);
     return sources.get(hostId)?.teams?.(input) ?? invoke({ ...input, hostId });
+  };
+}
+
+export function useKnowledgeCall() {
+  const invoke = useSidebarRpc(knowledgeRpc);
+  return (input: z.input<typeof knowledgeRpc.input>) => {
+    const host = input.hostId ? sources.get(input.hostId) : undefined;
+    return host?.knowledge?.(input) ?? invoke(input);
   };
 }
 
@@ -232,6 +243,9 @@ const errorKeys = {
   BOT_THINKING_UNAVAILABLE: "botThinkingUnavailable", BOT_MODE_UNAVAILABLE: "botModeUnavailable",
   BOT_OPTIONS_UNAVAILABLE: "botOptionsUnavailable",
   MEMORY_CONFLICT: "stale", MEMORY_ID_REQUIRED: "stale",
+  KC_CONFIG: "knowledgeConfig", KC_UNAVAILABLE: "knowledgeOffline", KC_OFFLINE: "knowledgeServerOffline",
+  KC_PROXY: "knowledgeProxy", KC_STALE: "knowledgeStale", KC_DENIED: "knowledgeDenied",
+  KC_AUTH: "knowledgeAuth", KC_SECRET: "knowledgeSensitive", KC_RATE_LIMIT: "knowledgeRate",
   INVALID_EXPIRES_AT: "invalidExpiresAt",
   BOT_IMPORT_EXPIRED: "reviewImportExpired",
   REVIEW_NO_CHANGES: "reviewNoChanges",

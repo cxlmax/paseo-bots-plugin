@@ -1,9 +1,53 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createDelegations, DELEGATION_BOT_KEY, DELEGATION_TASK_KEY } from "../server/delegations.ts";
+
+test("one-shot scoped reads survive a duplicate dispatch and grant refresh without exposing grants in status", async t => {
+  const root = await mkdtemp(join(tmpdir(), "delegation-queries-"));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 4 }));
+  const receiver = createDelegations(join(root, "worker"), () => false);
+  const origin = createDelegations(join(root, "origin"), () => false);
+  const source = { serverId: "origin", agentId: "caller" };
+  const taskId = randomUUID(), resultKey = randomUUID();
+  let child, creates = 0;
+  const api = { workspaces: { ref: workspaceId => ({ agents: { create: async input => {
+    creates++;
+    child = { id: input.agentId, cwd: "/fixture", workspaceId, metadata: input.metadata,
+      labels: { "paseo.parent-agent-id": "caller", "paseo.parent-server-id": "origin" } };
+    return child;
+  } } }) } };
+  const launch = { source, taskId, resultKey, receiverHostId: "worker", botId: "assistant", targetName: "Fixture",
+    workspaceId: "workspace", cwd: "/fixture", prompt: "verify", config: { provider: "unknown/model" },
+    grants: ["private-grant"], projectId: "calendar", memoryScopes: ["project:calendar"] };
+  const receipt = await receiver.start(api, launch);
+  assert.deepEqual(await receiver.start(api, launch), receipt);
+  await assert.rejects(receiver.start(api, { ...launch, resultKey: randomUUID() }), /TARGET_CHANGED/);
+  assert.equal(creates, 1);
+  assert.equal((await receiver.memberIdentity(child)).isRemote, true);
+  await origin.trackRemote(source, "worker", receipt, resultKey, "assistant", "approved-caller");
+  const response = receiver.queryCoordinator(child, { op: "read" });
+  const status = extra => receiver.remoteState(api, taskId, source, resultKey, extra);
+  let request;
+  for (let i = 0; i < 20 && !request?.queries?.length; i++) request = await status({});
+  assert.equal(request.queries.length, 1);
+  assert.equal(JSON.stringify(request).includes("private-grant"), false);
+  const handlers = {
+    issueGrants: async () => ["updated-grant"],
+    answerMemberQuery: async input => {
+      assert.equal(input.sourceBotId, "approved-caller");
+      assert.equal(input.threadId, taskId);
+      return ["authorized record"];
+    },
+  };
+  await assert.rejects(origin.exchange(taskId, "worker", { ...request, botId: "different" }, handlers, status), /TARGET_CHANGED/);
+  await origin.exchange(taskId, "worker", request, handlers, status);
+  assert.deepEqual(await response, ["authorized record"]);
+  assert.deepEqual((await receiver.memberIdentity(child)).grants, ["updated-grant"]);
+});
 
 test("first-turn result is queued for the original agent once, even after an uncertain send and restart", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "bot-delegations-"));

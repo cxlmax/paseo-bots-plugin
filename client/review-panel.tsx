@@ -215,6 +215,7 @@ function BotChanges({ draft, theme, t, profileNames }: { draft: Extract<ReviewDr
       [t("name"), before.name, after.name],
       [t("instructions"), before.role, after.role],
       [t("delegationNote"), before.delegationNote, after.delegationNote],
+      [t("roleCapabilities"), before.capabilities?.join("\n"), after.capabilities?.join("\n")],
       [t("botAdvanced"), profileAgentText(before.agentConfig, t, profileNames), profileAgentText(after.agentConfig, t, profileNames)],
     ]} />
     {portraitChanged && <ReviewDiffCard theme={theme} title={t("avatar")} preview={portrait(after)}>

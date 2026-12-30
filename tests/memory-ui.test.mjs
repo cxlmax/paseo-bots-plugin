@@ -54,3 +54,18 @@ test("filters memories by category, pinned, archived, and keyword across L0/L1/L
   assert.deepEqual(filterMemories(expiredSample, "archived", "").map((m) => m.id), ["3", "4"]);
   assert.equal(parseTagInput("x".repeat(80))[0].length, 64);
 });
+
+test("only archived proposals enter the review queue", async () => {
+  const { countMemoryFilters, filterMemories } = await import("../client/memory-filter.ts");
+  const base = { category: "facts", tags: ["review"], entities: [], l2: "上线检查" };
+  const entries = [
+    { ...base, id: "candidate", archived: true },
+    { ...base, id: "accepted", archived: false },
+    { ...base, id: "old", archived: true, tags: [] },
+    { ...base, id: "expired", archived: false, expiresAt: "2020-01-01" },
+  ];
+  assert.equal(countMemoryFilters(entries).review, 1);
+  assert.equal(countMemoryFilters(entries).archived, 3);
+  assert.deepEqual(filterMemories(entries, "review", "上线").map(item => item.id), ["candidate"]);
+  assert.deepEqual(filterMemories(entries, "review", "其他"), []);
+});

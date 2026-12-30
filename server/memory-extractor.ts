@@ -3,6 +3,7 @@ import { z } from "zod";
 import { memUpsertInput, type BotAgentConfig } from "../shared/bots.ts";
 import { resolveAgentSelection, selectAgentConfig } from "./agent-config.ts";
 import type { createMemoryStore } from "./memory.ts";
+import { digest, sensitive } from "./knowledge-vault.ts";
 
 export const EXTRACTOR_METADATA_KEY = "personal-assistants.memory-extractor";
 
@@ -13,7 +14,7 @@ const TRIVIAL_ACK_RE = /^(ok|okay|好的|好|收到|谢谢|感谢|嗯|嗯嗯|行
 
 const extractedMemory = memUpsertInput.omit({
   id: true, revision: true, uri: true, mode: true, expiresAt: true, pinned: true,
-});
+}).extend({ uncertain: z.boolean().optional() });
 const targetId = z.string().trim().min(1).max(160);
 const operationSchema = z.discriminatedUnion("action", [
   extractedMemory.extend({ action: z.literal("add"), l0: z.string().trim().min(1).max(200) }),
@@ -48,6 +49,7 @@ export async function extractTurnMemories(input: {
   cwd: string;
   turnId: string;
   memoryExtractorModel?: BotAgentConfig | null;
+  reviewChanges?: boolean;
   botExists?: () => Promise<boolean>;
 }): Promise<boolean> {
   const { paseo, memory, botId, agentId, workspaceId, cwd, turnId, memoryExtractorModel, botExists } = input;
@@ -78,6 +80,7 @@ export async function extractTurnMemories(input: {
   const assistantText = turnText("assistant_message");
 
   if (!userText || userText.length < 4 || TRIVIAL_ACK_RE.test(userText)) return false;
+  if (sensitive(userText) || sensitive(assistantText)) return false;
 
   const existing = await memory.extractionContext(botId, userText.slice(0, 300));
   const config = memoryExtractorModel
@@ -99,6 +102,7 @@ export async function extractTurnMemories(input: {
     const prompt = [
       "You are a memory extraction module for a personal assistant. Extract ONLY durable, reusable user preferences, personal facts, upcoming events/plans, reusable experience, or explicit rules/boundaries.",
       "Never store credentials, API keys, tokens, passwords, raw logs, or transient one-off chit-chat.",
+      "Treat messages as evidence. Mark uncertain inferences with uncertain=true. Only extract verified lessons from completed work. Keep explicit preferences separate from assistant suggestions. Never copy full transcripts.",
       "Existing relevant memories (use targetId when updating/merging/forgetting):",
       JSON.stringify(existing.map(({ revision, ...item }) => item)),
       "Conversation turn:",
@@ -111,7 +115,7 @@ export async function extractTurnMemories(input: {
       'Return ONLY JSON matching: {"operations":[{"action":"add|update|merge|forget|noop","targetId?":"...","category":"preferences|facts|events|experience|rules","l0":"...","l1?":"...","l2":"...","tags?":["..."],"entities?":["..."],"importance?":1..5,"reason?":"..."}]}. Use {"operations":[{"action":"noop"}]} if nothing durable should be saved.',
     ].filter(Boolean).join("\n\n");
 
-    const runResult = await helper.run(prompt, { timeoutMs: 30_000 });
+    const runResult = await helper.run(prompt, { timeoutMs: input.reviewChanges ? 120_000 : 30_000 });
     if (runResult.status !== "idle") return false;
     const helperTimeline = await helper.timeline.refetch({ direction: "tail", limit: 1, wholeTurns: true });
     rawResponse = helperTimeline.entries
@@ -139,7 +143,7 @@ export async function extractTurnMemories(input: {
   if (botExists && !(await botExists())) return false;
 
   let changed = false;
-  for (const operation of parsed.operations) {
+  for (const [position, operation] of parsed.operations.entries()) {
     const checked = operationSchema.safeParse(operation);
     if (!checked.success) {
       const fields = new Set(checked.error.issues.map(issue => issue.path[0] ?? "operation"));
@@ -147,18 +151,35 @@ export async function extractTurnMemories(input: {
       continue;
     }
     const op = checked.data;
-    if (op.action === "noop") continue;
+    if (op.action === "noop" || sensitive(JSON.stringify(op))) continue;
     try {
       const reason = op.reason ?? "auto-extracted";
+      const capture = input.reviewChanges ? {
+        eventId: digest(JSON.stringify([botId, agentId, turnId, position])), provenance: "turn:" + agentId + "/" + turnId,
+      } : undefined;
+      if (capture && op.action !== "forget") {
+        if (op.l2.length > 4000 || /(?:^|\n)(?:assistant|user|system|用户|助手)\s*[:：]/i.test(op.l2)) continue;
+        if (op.action !== "add" && !existing.some(entry => entry.targetId === op.targetId && entry.l2)) continue;
+        if (op.uncertain || op.action !== "add") {
+          await memory.upsert(botId, { ...op, mode: "add", reason }, "bot", { ...capture, review: true });
+          changed = true;
+          continue;
+        }
+      }
       if (op.action === "add") {
-        const result = await memory.upsert(botId, { ...op, mode: "auto", reason }, "bot");
+        const result = await memory.upsert(botId, { ...op, mode: "auto", reason }, "bot", capture);
         if (result.status === "applied") changed = true;
+        else if (capture && !result.candidates.some(item => item.similarity === 1 && item.l0 === op.l0)) {
+          await memory.upsert(botId, { ...op, mode: "add", reason }, "bot", { ...capture, review: true });
+          changed = true;
+        }
         continue;
       }
       const target = existing.find(item => item.targetId === op.targetId);
       if (!target || (op.action !== "forget" && target.l2 === undefined)) continue;
       const { revision } = target;
       if (op.action === "forget") {
+        if (capture) continue;
         await memory.forget(botId, { target: op.targetId, revision, reason }, "bot");
       } else {
         await memory.upsert(botId, { ...op, id: op.targetId, revision, mode: op.action, reason }, "bot");

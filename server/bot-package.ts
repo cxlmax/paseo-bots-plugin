@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import { z } from "zod";
 import { avatarFile, avatarTint, parseAvatar } from "../shared/avatar.ts";
-import { memory, profile, skill, type Profile } from "../shared/bots.ts";
+import { hostProfileFields, memory, profile, skill, type Profile } from "../shared/bots.ts";
 import { eventTaskConfig } from "../shared/event-tasks.ts";
 import { mailConnection, type MailConnection } from "../shared/mail.ts";
 import { mcpServer, mcpSettingsChange, type McpConfig } from "../shared/private-mcp.ts";
@@ -28,7 +28,7 @@ export const packageErrors = [
   "BOT_PACKAGE_PASSWORD_REQUIRED", "BOT_PACKAGE_DECRYPT_FAILED",
 ];
 
-const settings = profile.omit({ agentConfig: true }).required({ role: true, portrait: true, color: true, memoryEnabled: true });
+const settings = profile.omit({ ...hostProfileFields, agentConfig: true }).required({ role: true, portrait: true, color: true, memoryEnabled: true });
 const server = mcpSettingsChange.options[0].omit({ action: true }).extend({ server: mcpServer });
 const mailbox = mailConnection.pick({ id: true, address: true, provider: true });
 const manifest = z.strictObject({

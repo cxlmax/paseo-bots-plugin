@@ -48,7 +48,13 @@ async function localEndpoint(home: string) {
   }
   const options = { timeout: 8_000, env };
   const { stdout } = await execCommand("paseo", args, options).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== "ENOENT" || process.platform !== "darwin") throw error;
+    // The Windows SDK resolves a missing bare name through cmd.exe.
+    if (error.code !== "ENOENT" && !(process.platform === "win32" && Number(error.code) === 1)) throw error;
+    if (process.platform === "win32" && process.env.LOCALAPPDATA) {
+      const cli = join(process.env.LOCALAPPDATA, "Programs", "Paseo", "resources", "bin", "paseo.cmd");
+      return execCommand(cli, args, options);
+    }
+    if (process.platform !== "darwin") throw error;
     return execCommand("/Applications/Paseo.app/Contents/Resources/bin/paseo", args, options);
   });
   const status = JSON.parse(stdout) as { listen?: unknown; ownerEndpoint?: unknown };

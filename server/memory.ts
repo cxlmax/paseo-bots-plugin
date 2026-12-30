@@ -184,8 +184,15 @@ function buildCache(entries: Memory[]): MemoryCache {
   return { version: CACHE_VERSION, builtAt: new Date().toISOString(), nextExpiresAt, categories, inverted };
 }
 
-export function createMemoryStore(root: string, legacyStore?: StoreReader) {
-  const queueFor = createKeyedSerialQueue<string>();
+export interface MemoryBackend {
+  load(owner: string): Promise<Memory[]>;
+  save(owner: string, entries: Memory[]): Promise<void>;
+  verify?(owner: string, entry: Memory): Promise<void>;
+  query?(owner: string, text: string): Promise<string[]>;
+}
+
+export function createMemoryStore(root: string, legacyStore?: StoreReader, backend?: MemoryBackend,
+  queueFor = createKeyedSerialQueue<string>()) {
 
   function botDir(botId: string) {
     return botId.startsWith("team:") ? join(root, "team-memory", botId.slice(5)) : join(root, "bots", botId);
@@ -242,16 +249,19 @@ export function createMemoryStore(root: string, legacyStore?: StoreReader) {
   }
 
   async function readEntries(botId: string) {
+    if (backend) return backend.load(botId);
     const entries = await readJson<Memory[] | undefined>(memoriesFile(botId), undefined);
     return entries === undefined ? migrateLegacy(botId) : entries;
   }
 
   async function saveEntries(botId: string, entries: Memory[]) {
+    if (backend) return backend.save(botId, entries);
     await writeJson(memoriesFile(botId), entries, { indent: 2 });
     await writeJson(cacheFile(botId), buildCache(entries), { indent: 2 });
   }
 
   async function ensureCache(botId: string, entries: Memory[]): Promise<MemoryCache> {
+    if (backend) return buildCache(entries);
     try {
       const parsed = JSON.parse(await readFile(cacheFile(botId), "utf8")) as MemoryCache;
       const ttlStillValid = !parsed?.nextExpiresAt || Date.parse(parsed.nextExpiresAt) > Date.now();
@@ -416,7 +426,13 @@ export function createMemoryStore(root: string, legacyStore?: StoreReader) {
     search: (botId: string, input: z.infer<typeof memSearchInput>) => queueFor(botId)(async () => {
       const entries = await readEntries(botId);
       const cache = await ensureCache(botId, entries);
-      const matches = scoreSearch(entries, cache, input).slice(0, input.limit ?? 8);
+      const ranked = scoreSearch(entries, cache, input);
+      if (backend?.query && entries.length) {
+        const linked = new Set(await backend.query(botId, input.query));
+        for (const hit of ranked) if (linked.has(hit.entry.id)) hit.score += 0.1;
+        ranked.sort((a, b) => b.score - a.score);
+      }
+      const matches = ranked.slice(0, input.limit ?? 8);
       return {
         results: matches.map(({ entry: { id, uri, category, l0, l1, tags, entities, importance, pinned, revision, updatedAt }, score }) => ({
           id, uri, category, score, l0, ...(input.detailLevel === "l1" && { l1 }), tags, entities, importance, pinned, revision, updatedAt,
@@ -450,14 +466,30 @@ export function createMemoryStore(root: string, legacyStore?: StoreReader) {
       const entries = await readEntries(botId);
       const index = targetIndex(entries, input.target);
       const entry = entries[index];
+      if (backend) {
+        if (!isActive(entry)) throw new Error("MEMORY_NOT_FOUND");
+        await backend.verify?.(botId, entry);
+        return {
+          entry: input.includeHistory ? entry : { ...entry, history: [] },
+          citation: { scope: botId, uri: entry.uri, revision: entry.revision, source: entry.provenance ?? entry.source },
+        };
+      }
       entry.lastAccessedAt = new Date().toISOString();
       entry.accessCount++;
       await writeJson(memoriesFile(botId), entries, { indent: 2 });
       return { entry: input.includeHistory ? entry : { ...entry, history: [] } };
     }),
 
-    upsert: (botId: string, input: z.infer<typeof memUpsertInput>, by: MemoryAuthor = "user"): Promise<UpsertResult> => queueFor(botId)(async () => {
+    upsert: (botId: string, input: z.infer<typeof memUpsertInput>, by: MemoryAuthor = "user",
+      capture?: { eventId?: string; review?: boolean; provenance?: string }): Promise<UpsertResult> => queueFor(botId)(async () => {
       const entries = await readEntries(botId);
+      if (capture?.eventId) {
+        const found = entries.find(entry => entry.eventId === capture.eventId);
+        if (found && by === "user" && (found.l2 !== input.l2.trim() || found.category !== input.category)) {
+          throw Error("MEMORY_CONFLICT");
+        }
+        if (found) return { status: "applied", entry: found };
+      }
       const now = new Date().toISOString();
       const mode = input.mode ?? "auto";
       const source: "bot" | "user" = by === "user" ? "user" : "bot";
@@ -473,6 +505,7 @@ export function createMemoryStore(root: string, legacyStore?: StoreReader) {
       const index = input.id ? entries.findIndex((item) => item.id === input.id) : -1;
       if (input.id && index < 0) throw new Error("MEMORY_NOT_FOUND");
       const previous = index < 0 ? undefined : entries[index];
+      if (backend && previous?.archived && by !== "user") throw new Error("MEMORY_NOT_FOUND");
       if (previous) checkRevision(previous, input.revision);
       const l0 = deriveL0(input.l2, input.l0);
       const l1 = deriveL1(input.l2, input.l1);
@@ -510,13 +543,15 @@ export function createMemoryStore(root: string, legacyStore?: StoreReader) {
         l0,
         l1,
         l2: input.l2.trim(),
-        tags: labels("tags", 10),
+        tags: capture?.review ? ["review", ...labels("tags", 9).filter(tag => tag !== "review")] : labels("tags", 10),
         entities: labels("entities", 12),
         importance: input.importance ?? (merge && previous ? Math.max(previous.importance, 3) : previous?.importance ?? 3),
         pinned: input.pinned ?? previous?.pinned ?? false,
         source,
         expiresAt: input.expiresAt === undefined ? previous?.expiresAt : trimmedExpires || undefined,
-        archived: false,
+        archived: capture?.review ?? false,
+        ...(capture?.eventId && { eventId: capture.eventId }),
+        ...(capture?.provenance && { provenance: capture.provenance }),
         revision,
         createdAt: previous?.createdAt ?? now,
         updatedAt: now,
@@ -556,6 +591,7 @@ export function createMemoryStore(root: string, legacyStore?: StoreReader) {
       }),
 
     resetCache: (botId: string) => queueFor(botId)(async () => {
+      if (backend) return { reset: true };
       await rm(cacheFile(botId), { force: true });
       return { reset: true };
     }),

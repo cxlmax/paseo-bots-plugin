@@ -2,6 +2,8 @@
 
 Use this document as the execution brief for a single development goal in `D:\workspaces\Bot`. Implement, integrate, run and verify the system. Continue through all locally achievable deliverables, including the multi-host rehearsal and the final handoff.
 
+The development checkout is `D:\workspaces\Bot-kc` on `feature/knowledge-compiler-orchestration`. Resume from the acceptance record in section 4 of `docs/knowledge-compiler-plan.md`. Keep the checkout containing the user's daily edits separate.
+
 ## 1. Start here
 
 1. Read `AGENTS.md`, `DESIGN.md`, `README.md`, `docs/agent-guide.md`, `docs/common-mistakes.md` and `docs/knowledge-compiler-plan.md` in full. Inspect the current source, installed host capabilities, Git state and existing work before editing.
@@ -108,13 +110,13 @@ Use a fresh temporary `PASEO_HOME`, an available loopback port, relay disabled, 
 
 Collect repeatable evidence for each acceptance group.
 
-- [ ] Type checking, existing automated tests, targeted regressions, plugin build, loading and isolated smoke tests pass.
-- [ ] Real local Knowledge Compiler operations persist across restart. Chinese search, source citations, automatic extraction, correction, permission isolation and recall work.
-- [ ] A natural-language objective selects roles, executes parallel and dependent work, verifies results and produces one consolidated reply. Exercise cancellation, handoff, retries, scheduling and worktree isolation.
-- [ ] Two follow-ups reuse the intended member session. A new task gets its own session. A restart, a lost session and a provider change exercise safe recovery.
-- [ ] Local-only mode works without a server. Multi-host tests demonstrate direct server reads, concurrent queries, denied access, delayed sync, interrupted transfer, deduplication, coordinator downtime, server fallback and automatic return to normal.
-- [ ] Migration rehearsal and rollback pass using test data. The feature works independently of MemoraX in the isolated environment.
-- [ ] UI walkthroughs and screenshots cover the affected flows. Record actual provider and platform coverage separately from simulations.
+- [x] Type checking, existing automated tests, targeted regressions, plugin build, loading and isolated smoke tests pass.
+- [x] Real local Knowledge Compiler operations persist across restart. Chinese search, source citations, automatic extraction, correction, permission isolation and recall work.
+- [x] A natural-language objective selects roles, executes parallel and dependent work, verifies results and produces one consolidated reply. Exercise cancellation, handoff, retries, scheduling and worktree isolation.
+- [x] Two follow-ups reuse the intended member session. A new task gets its own session. A restart, a lost session and a provider change exercise safe recovery.
+- [x] Local-only mode works without a server. Multi-host tests demonstrate direct server reads, concurrent queries, denied access, delayed sync, interrupted transfer, deduplication, coordinator downtime, server fallback and automatic return to normal.
+- [x] Migration rehearsal and rollback pass using test data. The feature works independently of MemoraX in the isolated environment.
+- [x] UI walkthroughs and screenshots cover the affected flows. Record actual provider and platform coverage separately from simulations.
 - [ ] The plan, Agent guide, installation and maintenance instructions, remote deployment templates and scripts are current. Verified commits are on the personal fork's development branch.
 - [ ] Keep the isolated Web instance and demo data available for review. Recheck the URL and plugin status immediately before delivery.
 

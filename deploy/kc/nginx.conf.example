@@ -1,0 +1,31 @@
+# Replace the hostname and paths with the issued TLS certificate and its key.
+server {
+    listen 443 ssl;
+    server_name memory.example.invalid;
+    ssl_certificate /etc/paseo-kc/fullchain.pem;
+    ssl_certificate_key /etc/paseo-kc/privkey.pem;
+
+    client_max_body_size 64m;
+    access_log off;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header Authorization $http_authorization;
+    proxy_set_header Connection "";
+    proxy_buffering off;
+    proxy_request_buffering off;
+    proxy_read_timeout 60s;
+
+    location = /mcp {
+        limit_except GET POST DELETE { deny all; }
+        proxy_pass http://127.0.0.1:8091;
+    }
+    location = /sync {
+        limit_except GET POST { deny all; }
+        proxy_pass http://127.0.0.1:8091;
+    }
+    location = /healthz {
+        limit_except GET { deny all; }
+        proxy_pass http://127.0.0.1:8091;
+    }
+    location / { return 404; }
+}

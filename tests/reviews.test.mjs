@@ -52,6 +52,23 @@ test("updating a Bot checks changes to its profile and lets the user review agai
   assert.equal((await store.get(target.id)).role, "Lead with blockers.");
 });
 
+test("capability edits require a fresh review after a concurrent settings change", async t => {
+  const { store, reviews } = await fixture(t);
+  const target = await store.create({ name: "QA", projectId: "demo", capabilities: ["testing"] });
+  const input = { kind: "bot.edit", targetId: target.id, profile: { capabilities: ["testing", "review"] } };
+  const draft = await reviews.propose("primary", "agent-one", input);
+  assert.deepEqual(draft.before.capabilities, ["testing"]);
+  assert.deepEqual(draft.after.capabilities, ["testing", "review"]);
+  assert.equal(draft.before.projectId, undefined);
+  await store.update(target.id, { capabilities: ["accessibility"] });
+  const { replacement } = await reviews.resolve("primary", "agent-one", draft.id, "confirm");
+  assert.deepEqual(replacement.before.capabilities, ["accessibility"]);
+  assert.deepEqual((await store.get(target.id)).capabilities, ["accessibility"]);
+  await reviews.resolve("primary", "agent-one", replacement.id, "confirm");
+  assert.deepEqual((await store.get(target.id)).capabilities, ["testing", "review"]);
+  await assert.rejects(reviews.propose("primary", "agent-one", input), /REVIEW_NO_CHANGES/);
+});
+
 test("Skill previews match the saved file and discarding an edit leaves that file intact", async (t) => {
   const { root, store, reviews } = await fixture(t);
   const workspace = store.workspace("primary");

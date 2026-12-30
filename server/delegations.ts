@@ -5,6 +5,7 @@ import type { PaseoAgentConfig, PaseoAgentTimelineHandle, PaseoApi } from "@getp
 import type { PluginHookEvents } from "@getpaseo/plugin/server";
 import { createSerialQueue } from "./serial-queue.ts";
 import { readJson, writeJson } from "./json-file.ts";
+import { queryChannel, queryResponder, type QueryExchange, type QueryHandlers, type QueryRequest } from "./team-queries.ts";
 
 import { DELEGATION_BOT_KEY, DELEGATION_TASK_KEY } from "../shared/delegation.ts";
 export { DELEGATION_BOT_KEY, DELEGATION_TASK_KEY };
@@ -19,6 +20,10 @@ export type DelegationSource = {
   ancestorBotIds?: (string | BotAddress)[];
 };
 type Launch = DelegationSource & {
+  taskId?: string;
+  grants?: unknown;
+  projectId?: string;
+  memoryScopes?: string[];
   hubSource?: true;
   receiverHostId?: string;
   resultKey?: string;
@@ -47,8 +52,10 @@ type Record = Launch & {
   deliveryError?: string;
 };
 type Outgoing = Pick<Record, "source" | "taskId" | "targetName" | "agentId" | "phase" | "startError" |
-  "delivery" | "deliveryError" | "result"> & { hostId: string; resultKey: string };
-type RemoteState = Pick<Outgoing, "phase" | "agentId" | "result" | "startError">;
+  "delivery" | "deliveryError" | "result" | "sourceBotId"> & { hostId: string; resultKey: string; botId?: string };
+type RemoteState = Pick<Outgoing, "phase" | "agentId" | "result" | "startError"> & {
+  botId?: string; projectId?: string; memoryScopes?: string[]; queries?: QueryRequest[];
+};
 type AgentIdentity = {
   id: string;
   cwd: string;
@@ -101,6 +108,8 @@ function firstTurn(entries: TimelineEntry[]) {
 }
 
 export function createDelegations(root: string, stopped: () => boolean) {
+  const channel = queryChannel();
+  const respond = queryResponder();
   const directory = join(root, "delegations");
   const serialized = createSerialQueue();
   const file = (id: string) => join(directory, id + ".json");
@@ -236,6 +245,7 @@ export function createDelegations(root: string, stopped: () => boolean) {
   }
 
   async function complete(paseo: PaseoApi, record: Record, outcome: Outcome, result: ReturnType<typeof firstTurn>) {
+    delete record.grants;
     record.turnId = result.turnId;
     delete record.outcomes;
     if (outcome.kind === "completed" && result.turnId && result.text) {
@@ -334,6 +344,26 @@ export function createDelegations(root: string, stopped: () => boolean) {
 
   return {
     identity,
+    async memberIdentity(agent: AgentIdentity) {
+      const record = await identity(agent);
+      if (!record || record.result || stopped()) return;
+      return { botId: record.botId, threadId: record.taskId, originHostId: record.source.serverId,
+        projectId: record.projectId, memoryScopes: record.memoryScopes, grants: record.grants, sourceBotId: record.sourceBotId,
+        hostId: record.receiverHostId ?? record.source.serverId, isRemote: !!record.receiverHostId };
+    },
+    async queryCoordinator(agent: AgentIdentity, query: unknown) {
+      const record = await identity(agent);
+      if (!record?.receiverHostId || record.result || stopped()) throw Error("BOT_DELEGATION_NOT_FOUND");
+      return channel.submit(record.taskId, query);
+    },
+    async exchange(taskId: string, hostId: string, state: RemoteState, handlers: QueryHandlers, send: (extra: QueryExchange) => Promise<void>) {
+      if (!state.botId || state.result || stopped()) return;
+      const record = await readRemote(taskId);
+      if (!record || record.hostId !== hostId || record.agentId !== state.agentId || record.botId !== state.botId)
+        throw Error("BOT_DELEGATION_TARGET_CHANGED");
+      await respond({ teamId: "", threadId: taskId, hostId, botId: state.botId, projectId: state.projectId,
+        memoryScopes: state.memoryScopes, sourceBotId: record.sourceBotId }, taskId, state.queries ?? [], handlers, send);
+    },
     chatIdentity,
     async detached(agent: AgentIdentity) {
       if (!agent.background && !agent.parentAgentId && !agent.labels?.["paseo.parent-agent-id"]) return matchingDelegation(agent);
@@ -343,7 +373,18 @@ export function createDelegations(root: string, stopped: () => boolean) {
     ancestorBots,
     recover,
     start: (paseo: PaseoApi, input: Launch) => serialized(async () => {
-      const record: Record = { ...input, taskId: randomUUID(), agentId: randomUUID(), messageId: randomUUID(), phase: "creating" };
+      const taskId = input.taskId ?? randomUUID();
+      if (!taskIdPattern.test(taskId)) throw Error("BOT_DELEGATION_NOT_FOUND");
+      if (input.taskId) {
+        const saved = await read(taskId);
+        if (saved) {
+          if (saved.source.agentId !== input.source.agentId || saved.source.serverId !== input.source.serverId ||
+              saved.botId !== input.botId || saved.receiverHostId !== input.receiverHostId || saved.resultKey !== input.resultKey ||
+              saved.prompt !== input.prompt) throw Error("BOT_DELEGATION_TARGET_CHANGED");
+          return startResult(saved);
+        }
+      }
+      const record: Record = { ...input, taskId, agentId: randomUUID(), messageId: randomUUID(), phase: "creating" };
       await save(record);
       try {
         await launch(paseo, record);
@@ -354,7 +395,7 @@ export function createDelegations(root: string, stopped: () => boolean) {
       }
       return startResult(record);
     }),
-    remoteState: (paseo: PaseoApi, id: string, source: Address, key: string) => serialized(async (): Promise<RemoteState> => {
+    remoteState: (paseo: PaseoApi, id: string, source: Address, key: string, extra?: QueryExchange) => serialized(async (): Promise<RemoteState> => {
       const record = await read(id);
       if (!record?.receiverHostId || !record.resultKey || record.resultKey !== key ||
           record.source.serverId !== source.serverId || record.source.agentId !== source.agentId) {
@@ -362,11 +403,19 @@ export function createDelegations(root: string, stopped: () => boolean) {
       }
       if (record.phase === "creating") await confirmStart(paseo, record);
       const { phase, agentId, result, startError } = record;
-      return { phase, agentId, result, startError };
+      if (!result && extra?.refresh) {
+        record.grants = extra.grants;
+        await save(record);
+      }
+      if (!result && extra?.answers) channel.receive(id, extra.answers);
+      const queries = channel.requests(id);
+      return { phase, agentId, result, startError,
+        ...(!result && extra && { botId: record.botId, projectId: record.projectId, memoryScopes: record.memoryScopes }),
+        ...(queries.length && { queries }) };
     }),
-    async trackRemote(source: Address, hostId: string, receipt: ReturnType<typeof startResult>, resultKey: string) {
+    async trackRemote(source: Address, hostId: string, receipt: ReturnType<typeof startResult>, resultKey: string, botId?: string, sourceBotId?: string) {
       const { taskId, targetName, agentId, status } = receipt;
-      await save({ source, hostId, taskId, targetName, agentId, resultKey, phase: status === "started" ? "running" : "creating" });
+      await save({ source, hostId, taskId, targetName, agentId, resultKey, botId, sourceBotId, phase: status === "started" ? "running" : "creating" });
     },
     async pendingRemote() {
       const ids = [];

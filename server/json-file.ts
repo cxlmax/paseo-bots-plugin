@@ -1,5 +1,6 @@
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { createSerialQueue } from "./serial-queue.ts";
 
 export async function readJson<T>(file: string, missing: T): Promise<T> {
@@ -11,6 +12,18 @@ export async function readJson<T>(file: string, missing: T): Promise<T> {
   }
 }
 
+export async function replaceFile(draft: string, file: string) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await rename(draft, file);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (process.platform !== "win32" || attempt === 5 || !["EBUSY", "EPERM", "EACCES"].includes(code ?? "")) throw error;
+      await delay(10 * 2 ** attempt);
+    }
+  }
+}
+
 export async function writeJson(file: string, data: unknown, { indent, flush, signal }: {
   indent?: number; flush?: boolean; signal?: AbortSignal;
 } = {}) {
@@ -19,7 +32,7 @@ export async function writeJson(file: string, data: unknown, { indent, flush, si
   try {
     await writeFile(draft, JSON.stringify(data, null, indent), { mode: 0o600, flush, signal });
     signal?.throwIfAborted();
-    await rename(draft, file);
+    await replaceFile(draft, file);
   } finally {
     await rm(draft, { force: true }).catch(() => undefined);
   }

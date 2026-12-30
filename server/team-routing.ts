@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { MIN_TEAM_MEMBERS, type Face, type Post, type Progress, type Task } from "../shared/teams.ts";
+import { MIN_TEAM_MEMBERS, type Checkpoint, type Face, type Post, type Progress, type Task } from "../shared/teams.ts";
 
-type Delivery = {
+export type Delivery = {
   id: string;
   taskId: string;
   to: string;
@@ -12,6 +12,10 @@ type Delivery = {
   state: "pending" | "sending" | "accepted" | "done" | "unknown" | "stopped";
   turn?: string;
   question?: string;
+  remoteKey?: string;
+  remoteAck?: number;
+  withdrawn?: boolean;
+  remoteContext?: { projectId?: string; memoryScopes?: string[] };
 };
 type Wake = { id: string; keys: string[]; post?: string; state: Delivery["state"]; text?: string; turn?: string };
 export type Discussion = Progress & {
@@ -29,11 +33,22 @@ export type Discussion = Progress & {
   questions: Record<string, string>;
   displayed: string[];
   paused?: boolean;
+  suspended?: boolean;
+  restoredContext?: string;
+  selections?: Record<string, string>;
+  remoteKeys?: Record<string, string>;
+  previousAgents?: Record<string, string>;
+  contextFull?: boolean;
 };
+export function contextFull(error: { code?: string; message: string }) {
+  return /context_length_exceeded|context_window_exceeded|context (?:length|window) (?:was |is )?exceeded|prompt (?:is )?too long/i
+    .test([error.code, error.message].join(" "));
+}
 export function discussion(team: string, main: string): Discussion {
   return {
     team,
     main,
+    createdAt: Date.now(),
     children: {},
     tasks: [],
     batch: 0,
@@ -75,28 +90,107 @@ export function pendingRows(d: Discussion) {
     ...d.posts.filter(p => !p.sent).map(({ id, at }) => ({ id, at, kind: "post" as const })),
   ].sort((a, b) => a.at - b.at);
 }
-export function dispatch(d: Discussion, items: { member: string; task: string; role?: string }[], members: Face[]) {
+export type Assignment = {
+  member?: string;
+  task: string;
+  role?: string;
+  requires?: string[];
+  projectId?: string;
+  key?: string;
+  dependsOn?: string[];
+};
+export type Candidate = Face & {
+  capabilities?: string[];
+  skills?: string[];
+  projectId?: string;
+  hostId?: string;
+  preferredHostId?: string;
+  offline?: boolean;
+};
+export function readyTask(d: Discussion, task: Task) {
+  return task.state === "working" && (task.dependsOn ?? []).every(id =>
+    d.tasks.some(t => t.id === id && t.state === "complete"));
+}
+export function relatedThreads(sessions: Discussion[], team: string, query: string, projectId?: string) {
+  const terms = (text: string) => {
+    const words = text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+    return new Set(words.flatMap(word => /\p{Script=Han}/u.test(word) && word.length > 2
+      ? [...word].slice(1).map((_, i) => word.slice(i, i + 2)) : [word]));
+  };
+  const wanted = terms(query);
+  return sessions.filter(d => d.team === team).flatMap(d => {
+    const matches = d.tasks.flatMap(task => {
+      const project = d.bindings?.[task.owner]?.projectId;
+      if (projectId && project !== projectId) return [];
+      const words = terms([task.task, task.checkpoint?.summary, task.role].join(" "));
+      const hits = [...wanted].filter(word => words.has(word)).length;
+      if (!hits) return [];
+      return [{ score: hits / wanted.size, main: d.main, taskId: task.id, objective: task.task.slice(0, 300),
+        projectId: project, closed: !!d.closed, updated: task.checkpoint?.at ?? d.createdAt ?? 0 }];
+    });
+    return matches.sort((a, b) => b.score - a.score || b.updated - a.updated).slice(0, 1);
+  }).sort((a, b) => b.score - a.score || b.updated - a.updated).slice(0, 5);
+}
+function chooseMember(item: Assignment, members: Candidate[], load: Map<string, number>) {
+  const options = members.flatMap(member => {
+    if (member.offline || item.member && member.id !== item.member ||
+        item.projectId && item.projectId !== member.projectId) return [];
+    const tags = [...(member.capabilities ?? []), ...(member.skills ?? [])].map(tag => tag.toLowerCase());
+    if (item.requires?.some(tag => !tags.includes(tag.toLowerCase()))) return [];
+    const content = [item.role, item.task].join(" ").toLowerCase();
+    const hits = tags.filter(tag => content.includes(tag)).length;
+    const score = hits * 2 + Number(!!member.preferredHostId && member.hostId === member.preferredHostId);
+    return [{ id: member.id, score, load: load.get(member.id) ?? 0 }];
+  });
+  const selected = options.sort((a, b) => b.score - a.score || a.load - b.load || a.id.localeCompare(b.id))[0];
+  if (!selected) throw Error("teamInvalid");
+  load.set(selected.id, selected.load + 1);
+  return selected.id;
+}
+export function dispatch(d: Discussion, items: Assignment[], members: Candidate[]) {
   if (members.length < MIN_TEAM_MEMBERS) throw Error("teamMembersRequired");
-  if (d.closed || !items.length || items.some((i) => !members.some((m) => m.id === i.member) || !i.task.trim()))
-    throw Error("teamInvalid");
+  if (d.closed || d.suspended || !items.length || items.some(i => !i.task.trim())) throw Error("teamInvalid");
+  const keys = new Map<string, string>();
+  const load = new Map<string, number>();
+  for (const t of d.tasks) {
+    keys.set(t.id, t.id);
+    if (t.state === "working") load.set(t.owner, (load.get(t.owner) ?? 0) + 1);
+  }
+  const tasks = items.map((item): Task => {
+    const id = randomUUID();
+    if (item.key) {
+      if (keys.has(item.key)) throw Error("teamInvalid");
+      keys.set(item.key, id);
+    }
+    const owner = chooseMember(item, members, load);
+    const projectId = members.find(member => member.id === owner)?.projectId;
+    return {
+      id, batch: d.batch + 1, owner, ...(projectId && { projectId }),
+      task: item.task, role: item.role, ...(item.key && { key: item.key }),
+      state: "working", requests: [], count: 0, revision: 0,
+    };
+  });
+  for (const [index, task] of tasks.entries()) {
+    const dependencies = items[index].dependsOn;
+    if (!dependencies?.length) continue;
+    task.dependsOn = [...new Set(dependencies.map(key => {
+      const id = keys.get(key);
+      if (!id) throw Error("teamInvalid");
+      return id;
+    }))];
+  }
+  // Resolve every dependency before changing the live discussion.
+  const unresolved = new Set(tasks.map(t => t.id));
+  while (unresolved.size) {
+    const previous = unresolved.size;
+    for (const t of tasks) if (!t.dependsOn?.some(id => unresolved.has(id))) unresolved.delete(t.id);
+    if (previous === unresolved.size) throw Error("teamInvalid");
+  }
   d.batch++;
   d.paused = false;
-  return items.map(({ member, task, role }) => {
-    const t: Task = {
-      id: randomUUID(),
-      batch: d.batch,
-      owner: member,
-      task,
-      role,
-      state: "working",
-      requests: [],
-      count: 0,
-      revision: 0,
-    };
-    d.tasks.push(t);
-    enqueue(d, t, member, task);
-    return t;
-  });
+  d.tasks.push(...tasks);
+  for (const task of tasks) enqueue(d, task, task.owner, task.task);
+  return tasks;
 }
 export function decide(d: Discussion, post?: Post) {
   if (d.closed || d.paused) return;
@@ -151,6 +245,7 @@ export type Action = {
   taskId: string;
   reference?: string;
   target?: string;
+  checkpoint?: Omit<Checkpoint, "at">;
 };
 export function publish(d: Discussion, members: Face[], from: string, turn: string, input: Action) {
   const { action, text, taskId, reference } = input;
@@ -166,7 +261,7 @@ export function publish(d: Discussion, members: Face[], from: string, turn: stri
     d.paused ||
     !text.trim() ||
     !t ||
-    t.state !== "working" ||
+    !readyTask(d, t) ||
     (action === "reply" ? !question : t.owner !== from)
   )
     throw Error("teamInvalid");
@@ -219,6 +314,9 @@ export function publish(d: Discussion, members: Face[], from: string, turn: stri
   } else if (action === "escalate") {
     pause(d, t, "decision", text);
   }
+  if (!question && (input.checkpoint || action !== "ask")) {
+    t.checkpoint = { ...t.checkpoint, summary: text.slice(0, 4000), ...input.checkpoint, at: post.at };
+  }
   const delivery = d.queue.find(q => q.at && !q.postId && q.to === from && q.taskId === t.id &&
     q.question === question?.id && ["sending", "accepted", "unknown"].includes(q.state));
   if (delivery) {
@@ -232,6 +330,7 @@ export function publish(d: Discussion, members: Face[], from: string, turn: stri
 }
 export function stop(d: Discussion) {
   d.paused = true;
+  d.suspended = false;
   d.blocked = d.turns[d.main];
   for (const item of [...d.queue, ...d.wakes]) if (item.state !== "done") item.state = "stopped";
   for (const t of d.tasks) if (t.state !== "complete") t.state = "stopped";

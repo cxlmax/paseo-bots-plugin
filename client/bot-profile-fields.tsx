@@ -1,7 +1,7 @@
 import { AvatarField, type useAvatarDraft } from "./avatar-field";
 import { useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { Pressable, View, type TextInput } from "react-native";
-import { defaultBotColor, portraitChoices, type Profile } from "../shared/bots";
+import { defaultBotColor, portraitChoices, profile as profileSchema, type Profile } from "../shared/bots";
 import { BotAgentSettings } from "./bot-agent-settings";
 import { ColorPicker, type ColorValidation } from "./color-picker";
 import { swatchOutline } from "./colors";
@@ -21,11 +21,30 @@ const colors = [
   ["lightGray", "#DAD4CB"],
 ] as const;
 
-export function BotProfileFields({ theme, data, avatarDraft, profile, onChange, id, hostId, hostField, roleExtra, pending = data.pending,
+export function validCapabilities(tags?: string[]) {
+  return profileSchema.shape.capabilities.safeParse(tags).success;
+}
+
+export function CapabilityTags({ theme, data, tags, pending, onChange }: {
+  theme: Theme; data: AssistantData; tags?: string[]; pending: boolean; onChange(tags: string[]): void;
+}) {
+  const { t } = data;
+  const [draft, setDraft] = useState<string>();
+  return <Field theme={theme} label={t("roleCapabilities")} value={draft ?? tags?.join(", ") ?? ""} placeholder={t("roleTagsHint")}
+    editable={!pending} error={validCapabilities(tags) ? undefined : t("roleTagsInvalid")}
+    onChangeText={text => {
+      setDraft(text);
+      onChange([...new Set(text.split(/[,，]/).map(tag => tag.trim()).filter(Boolean))]);
+    }} />;
+}
+
+export function BotProfileFields({ theme, data, avatarDraft, profile, onChange, id, hostId, hostField, roleExtra, template, assignment, pending = data.pending,
   nameError, nameFocusRequest, colorValidation, agentFocusRequest, agentIssue }: {
   theme: Theme; data: AssistantData; profile: Profile; onChange(fields: Partial<Profile>): void;
   id?: string; hostId?: string; hostField?: ReactNode; roleExtra?: ReactNode; pending?: boolean; nameError?: string; nameFocusRequest?: number;
   avatarDraft?: ReturnType<typeof useAvatarDraft>;
+  template?: ReactNode;
+  assignment?: ReactNode;
   colorValidation?: Ref<ColorValidation>;
   agentFocusRequest?: number;
   agentIssue?: React.ComponentProps<typeof BotAgentSettings>["issue"];
@@ -95,6 +114,7 @@ export function BotProfileFields({ theme, data, avatarDraft, profile, onChange, 
 
   return <View style={{ gap: 16 }} onLayout={onLayout}>
     <FieldGroup {...{ theme, narrow }}>
+      {template}
       <View style={{ ...wrapRow, alignItems: "flex-start", columnGap: 10, rowGap: 12 }}>
         <View style={column}>
           <Field theme={theme} label={t("name")} placeholder={t("namePlaceholder")} value={name}
@@ -117,7 +137,10 @@ export function BotProfileFields({ theme, data, avatarDraft, profile, onChange, 
       {roleExtra}
       <Field {...{ theme }} label={t("delegationNote")} placeholder={t("delegationNotePlaceholder")}
         value={delegationNote ?? ""} onChangeText={(delegationNote) => onChange({ delegationNote })} editable={!pending} maxLength={120} />
+      {agentFocusRequest !== undefined && <CapabilityTags {...{ theme, data, pending }} tags={profile.capabilities}
+        onChange={capabilities => onChange({ capabilities })} />}
     </FieldGroup>
+    {assignment}
     {agentFocusRequest === undefined && agentSettings}
   </View>;
 }

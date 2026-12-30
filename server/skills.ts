@@ -7,6 +7,8 @@ import { parseDocument } from "#server-dependencies";
 import type { Skill, SkillManagementChange, SkillManagementReview } from "../shared/bots";
 import { skillFrontMatter } from "../shared/skill-markdown.ts";
 import { isWindowsDeviceName } from "./windows-filenames.ts";
+import { readJson, writeJson } from "./json-file.ts";
+import type { Assistant } from "./store.ts";
 
 const validName = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const linkPart = /^[\w.-]+$/;
@@ -319,6 +321,24 @@ export function createSkills(workspace: string, protectedRoot?: string) {
 
   return {
     list,
+    async exportSkill(id: string, destination: string) {
+      const path = await locate(id);
+      if (!path || !await readSkill(path, id, dirname(path) === activePath)) throw Error("SKILL_NOT_FOUND");
+      await mkdir(destination, { recursive: true, mode: 0o700 });
+      const folder = await mkdtemp(join(destination, "paseo-skill-"));
+      try {
+        const target = join(folder, id);
+        await cp(path, target, { recursive: true, filter: async item => {
+          const stat = await lstat(item);
+          if (!stat.isDirectory() && !stat.isFile()) throw Error("INVALID_SKILL_RESOURCE");
+          return basename(item).toLowerCase() !== ".git";
+        } });
+        return target;
+      } catch (error) {
+        await rm(folder, { recursive: true, force: true });
+        throw error;
+      }
+    },
     async packageSkills() {
       return (await list()).map(({ id, source, url, revision, enabled }) => ({
         path: join(enabled ? activePath : inactivePath, check(id)), info: { id, source, url, revision, enabled },
@@ -353,5 +373,64 @@ export function createSkills(workspace: string, protectedRoot?: string) {
       }),
     preview: (source: string) => withSource(source, protectedRoot, undefined, async (items) => items.map(({ skill }) => skill)),
     commitManagement,
+  };
+}
+
+type Library = "private" | "project" | "global";
+
+export function skillLibraries(root: string, workspace: string, bot: Pick<Assistant, "id" | "projectId">) {
+  function library(scope: Library) {
+    if (scope === "project" && !bot.projectId) throw Error("SKILL_NOT_FOUND");
+    const key = scope === "project" ? "project-" + createHash("sha256").update(bot.projectId!).digest("hex") : scope;
+    const path = scope === "private" ? workspace : join(root, "skill-libraries", key, "workspace");
+    const bindings = join(dirname(path), "bindings.json");
+    const skills = createSkills(path, root);
+    const read = () => readJson<Record<string, string[]>>(bindings, {});
+    return {
+      ...skills,
+      async list() {
+        const items = await skills.list();
+        if (scope === "private") return items;
+        const enabled = new Set((await read())[bot.id]);
+        return items.map(skill => ({ ...skill, enabled: skill.enabled && enabled.has(skill.id),
+          revision: skill.revision ?? createHash("sha256").update(skill.description + "\n" + skill.body).digest("hex") }));
+      },
+      async bind(ids: string[], enabled: boolean) {
+        const all = await read();
+        const owned = new Set(all[bot.id]);
+        for (const id of ids) {
+          if (enabled) {
+            await skills.readEnabled(id);
+            owned.add(id);
+          } else owned.delete(id);
+        }
+        all[bot.id] = [...owned];
+        await writeJson(bindings, all, { flush: true });
+      },
+      async unbindAll(id: string) {
+        const all = await read();
+        for (const [owner, ids] of Object.entries(all)) all[owner] = ids.filter(value => value !== id);
+        await writeJson(bindings, all, { flush: true });
+      },
+    };
+  }
+
+  async function discover() {
+    const sources: Library[] = bot.projectId ? ["private", "project", "global"] : ["private", "global"];
+    const found = new Map<string, { scope: Library; description: string; enabled: boolean }>();
+    for (const scope of sources) {
+      for (const { id, description, enabled } of await library(scope).list()) {
+        if (!found.has(id) && (scope === "private" || enabled)) found.set(id, { scope, description, enabled });
+      }
+    }
+    return [...found].filter(([, skill]) => skill.enabled).map(([id, { scope, description }]) => ({ id, description, scope }));
+  }
+  return {
+    library, discover,
+    async read(id: string) {
+      const item = (await discover()).find(skill => skill.id === id);
+      if (!item) throw Error("SKILL_NOT_FOUND");
+      return library(item.scope).readEnabled(id);
+    },
   };
 }

@@ -24,8 +24,9 @@ export type ReviewInput = { replace?: string } & (
 type ReviewResolution = { draft: ReviewDraft; replacement?: ReviewDraft; targetId?: string; pending?: ReviewDraft; expired?: true };
 type ReviewOperation = "confirm" | "discard" | "retry";
 
-function profileOf({ name, role, portrait, color, delegationNote, agentConfig }: Profile): Profile {
+function profileOf({ name, role, portrait, color, delegationNote, capabilities, agentConfig }: Profile): Profile {
   return { name, role, portrait, color,
+    ...(capabilities !== undefined && { capabilities }),
     ...(delegationNote !== undefined && { delegationNote }), ...(agentConfig !== undefined && { agentConfig }) };
 }
 

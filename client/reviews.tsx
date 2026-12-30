@@ -5,7 +5,7 @@ import { type PluginClientContext, type PluginButtonRegistration, type PluginTim
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { reviewChanges, reviewRpc, type Profile, type ReviewDraft, type ReviewRow, type ReviewScope } from "../shared/bots";
 import { EventConnectionButton } from "./event-tasks";
-import { BotProfileFields } from "./bot-profile-fields";
+import { BotProfileFields, validCapabilities } from "./bot-profile-fields";
 import type { ColorValidation } from "./color-picker";
 import { assistantErrorKey, useAssistantData } from "./data";
 import { agentConfigErrorField, changedAgentConfigError } from "./review-content";
@@ -315,6 +315,10 @@ function ReviewCard({ client, id, row, scope, theme, host, locked, loadDrafts, s
     if (op === "confirm" && profile && !profile.name.trim()) {
       setProfileExpanded(true);
       requestNameFocus((count) => count + 1);
+      return;
+    }
+    if (op === "confirm" && profile && !validCapabilities(profile.capabilities)) {
+      setProfileExpanded(true);
       return;
     }
     if (op === "confirm" && colorValidation.current?.validate() === false) {

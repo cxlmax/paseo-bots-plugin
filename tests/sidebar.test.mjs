@@ -2,6 +2,7 @@ import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { test } from "node:test";
 import * as query from "@tanstack/react-query";
 import { createElement, useState } from "react";
@@ -10,7 +11,8 @@ import ts from "typescript";
 
 const { QueryClient, QueryClientProvider } = query;
 const require = createRequire(import.meta.url);
-const { createCollectionQuery } = await import(resolve(dirname(require.resolve("@getpaseo/plugin/client")), "query.js"));
+const queryModule = resolve(dirname(require.resolve("@getpaseo/plugin/client")), "query.js");
+const { createCollectionQuery } = await import(pathToFileURL(queryModule).href);
 let sidebarAgents = [];
 let agentStatus = null;
 let agentAttentionReason = null;
@@ -209,8 +211,50 @@ test("a new Team and its stop action use the focused installation even without a
   await run("home", { op: "save", profile });
   await run("home", { op: "stop", main: "garden-chat" });
   assert.deepEqual(calls, [
-    ["teams", { op: "save", profile }], ["teams", { op: "stop", main: "garden-chat" }],
+    ["teams", { op: "save", profile }], ["teams", { op: "stop", main: "garden-chat", hostId: "home" }],
   ]);
+});
+
+test("Team membership distinguishes cloned Bot IDs using the aliases of the owning and peer hosts", () => {
+  const { teamBots } = loadModule(resolve(import.meta.dirname, "../client/teams"));
+  const hosts = [{ serverId: "host", label: "Studio" }, { serverId: "peer", label: "Lab" }];
+  const bots = [fixture, { ...fixture, hostId: "peer" }];
+  const members = teamBots(bots, "peer", "host", hosts);
+  assert.deepEqual(members.map(bot => [bot.id, bot.hostLabel]), [["host:host:primary", "Studio"], ["primary", "Lab"]]);
+  assert.equal(bots[0].id, "primary");
+});
+
+test("Bot review exposes a capabilities-only change for confirmation", () => {
+  const { DialogReviewContent } = loadModule(resolve(import.meta.dirname, "../client/review-panel"));
+  const draft = {
+    kind: "bot.edit", before: { ...fixture, capabilities: ["testing"] }, after: { ...fixture, capabilities: ["review"] },
+  };
+  const markup = renderToStaticMarkup(createElement(DialogReviewContent, {
+    theme, draft, t: translator, profileNames: new Map(),
+  }));
+  assert.match(markup, /roleCapabilities/);
+  assert.match(markup, /reviewRemoved: testing/);
+  assert.match(markup, /reviewAdded: review/);
+});
+
+test("Knowledge Compiler displays fallback, pending sync and scoped access for the selected host", () => {
+  const { KnowledgeSettings, MemoryAccess } = loadModule(resolve(import.meta.dirname, "../client/knowledge-settings"));
+  const client = new QueryClient();
+  const data = { t: translator, locale: "en" };
+  const status = { config: { enabled: true, python: "", script: "", vault: "", server: "https://memory.example" },
+    route: "fallback", ready: true, pending: 2, lastSync: "2026-12-30T10:00:00Z", error: "KC_OFFLINE" };
+  client.setQueryData(["knowledge", "host", undefined], status);
+  try {
+    const settings = renderToStaticMarkup(createElement(QueryClientProvider, { client },
+      createElement(KnowledgeSettings, { theme, data, hostId: "host" })));
+    assert.match(settings, /knowledgeFallback.*knowledgePending.*knowledgeSynced.*knowledgeCheck.*knowledgeSync/);
+    const access = renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(MemoryAccess, {
+      theme, data, hostId: "host", id: "team:design", scope: "", query: { data: { ...status, scopes: ["project:design"] } },
+    })));
+    assert.match(access, /knowledgeGrants.*knowledgeMemoryArea.*knowledgeTeamPrivate/);
+  } finally {
+    client.clear();
+  }
 });
 
 test("registers and disposes native shortcut actions and editable bindings", () => {
@@ -265,19 +309,19 @@ test("a Team reply opens its own member session from the author control", async 
   client.setQueryData(["team-row", "host", "main", "reply"], { post, quote });
   sdk.useRpc = () => async input => {
     calls.push(input);
-    return { main: input.target };
+    return { main: input.target, childHostId: "peer" };
   };
   try {
     pressHandlers.clear();
     const markup = renderToStaticMarkup(createElement(QueryClientProvider, { client },
       createElement(TeamRow, { host: { id: "host" }, theme, agentId: "main", item: { data: { kind: "post", id: "reply" } },
-        navigate: id => visits.push(id) })));
+        navigate: (id, hostId) => visits.push([id, hostId]) })));
     assert.match(markup, /<button aria-label="Ally · teamDetails">.*<span>Ally<\/span>.*?<\/button>/);
     assert.match(markup, /Research.*Ready\?/);
     assert.equal(markup.split("Reviewed.").length, 2);
     await pressHandlers.get("Ally · teamDetails")();
-    assert.deepEqual(calls, [{ op: "child", main: "main", id: "reply", target: "child-a" }]);
-    assert.deepEqual(visits, ["child-a"]);
+    assert.deepEqual(calls, [{ op: "child", main: "main", id: "reply", target: "child-a", hostId: "host" }]);
+    assert.deepEqual(visits, [["child-a", "peer"]]);
   } finally {
     sdk.useRpc = original;
     pressHandlers.clear();
