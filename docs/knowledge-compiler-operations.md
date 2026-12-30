@@ -33,6 +33,27 @@ $env:KC_VAULT_PATH = (Resolve-Path -LiteralPath "D:\data\KnowledgeCompiler").Pat
 
 The upstream reader chooses a fallback vault for a missing directory. The plugin validates its paths first. Check the configured executable, script and vault whenever a query unexpectedly returns demonstration notes. Set an authorized extraction model in the host settings for model-assisted turn extraction. The local reader, synchronization, indexing, migration and graph tools run without a model.
 
+### Reopen an isolated Web demonstration
+
+Keep the two isolated homes and the feature worktree in place. In PowerShell, use the review directory supplied at handoff. Choose the main settings below in one terminal. For the second terminal, set `$side = "worker"` and `$port = 18181`. Each terminal inherits its own proxy settings. The test receiver can stay stopped in local-only mode.
+
+```powershell
+$review = Read-Host "Existing demonstration directory containing main and worker"
+$side = "main"
+$port = 181
+$cli = "$env:LOCALAPPDATA\Programs\Paseo\resources\bin\paseo.cmd"
+$env:PASEO_HOME = (Resolve-Path -LiteralPath (Join-Path $review $side)).Path
+$env:PASEO_LISTEN = "127.0.0.1:$port"
+$env:PASEO_RELAY_ENABLED = "false"
+$env:PASEO_WEB_UI_ENABLED = "true"
+$env:PASEO_WEB_UI_DIST_DIR = "$env:LOCALAPPDATA\Programs\Paseo\resources\app-dist"
+$env:NO_PROXY = (@($env:NO_PROXY, "localhost", "127.0.0.1", "::1") -join ",")
+& $cli daemon status --home $env:PASEO_HOME
+& $cli plugin ls --home $env:PASEO_HOME
+```
+
+Start a stopped host with `& $cli daemon run --home $env:PASEO_HOME`. Close that foreground process with Ctrl+C to stop it, then repeat the command to restart. Reload a running plugin with `& $cli plugin reload personal-assistants --home $env:PASEO_HOME`. Check that the source directory matches the feature checkout and the status is `running`. In Web, open Maple for private memory or Host Route Lab for the continuing discussion. Under Team settings, inspect **Task history** and select the authorized shared area under **Memory**.
+
 ### Data and access
 
 Each scope lives under `scopes/<sha256(scope)>`. The coordinator commits records, revision numbers, outbound events, delivery acknowledgements, the grant generation and hashed deletion markers in `.paseo.json`. It renders currently visible notes as `wiki/memory/<sha256(id)>.md` with an OKF index and activity log. Both directory and file names use the lower-case hexadecimal SHA-256 of the original UTF-8 identifier. An interrupted render resumes on access. A note includes its original memory URI, stable ID and revision. Archive and expiry remove it from normal lookup. Permanent removal records a hash of the source event or ID to block replay.

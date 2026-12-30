@@ -153,7 +153,7 @@ Use the feature worktree for code and verification. Keep the daily checkout and 
 - [x] Verify the OKF writer, graph, Chinese retrieval, startup, health, recovery and local-only operation against the installed runtime.
 - [x] Deliver the twelve role templates, capability and project settings, task controls and Skill libraries. Check localized UI and host compatibility.
 - [x] Exercise independent coordinator, worker and replica processes. Recheck one-way routing, direct reads, outage recovery and replacement coordinator initialization.
-- [ ] Run the complete acceptance matrix in the goal brief. Record verification evidence, publish the feature branch and leave the review instance available.
+- [x] Run the complete acceptance matrix in the goal brief. Record verification evidence, publish the feature branch and leave the review instance available.
 
 The isolated coordinator and worker loaded the branch in Paseo 0.22.4. A real Codex Team on a one-way Host Route assigned implementation and dependent verification, then returned the independently checked result. The ordinary smoke suite passed Bot isolation, chat succession, private MCP handoff, native schedule creation, pause, resume and configuration changes. A missing CLI or failed provider is surfaced at launch.
 
@@ -177,6 +177,8 @@ The isolated coordinator and worker loaded the branch in Paseo 0.22.4. A real Co
 - **Coverage.** Windows ran type checks, build checks, 53 targeted tests and nine live smoke checks including archive and peer profile flows. Unix-specific ZIP, file mode, executable fixture and symlink tests required the WSL Ubuntu checkout with Node 24.15.0. Its full suite passed 517 of 520 tests, with zero failures and three platform skips for native microphone resampling, replay CLI and Pi. Controlled tests cover Claude and an unknown provider ID, lost sessions, context limits, provider and project changes, replayed deliveries and conflicting worktrees. Actual model turns used Codex. Native mobile and desktop clients, DSH, production TLS and physical cross-machine deployment await separate validation.
 
 **Next action** — Review the isolated Web demo. After the owner selects a server, follow the operations guide to enable authenticated synchronization. Schedule the production migration and hook retirement separately.
+
+**Publication** — The personal fork's development branch was verified at implementation commit `cefd32bd18681218ad090ae3ed5d92d6b94650b2`. The GitHub Git Data API verified the same commit ID and tree as the local checkout. The original author's repository remains the fetch source named `upstream`. Both Web listeners returned HTTP 200 with the plugin running. The local MCP connection check passed with the disposable receiver stopped.
 
 ### Phase 1 — Define the memory boundary · offline
 

@@ -106,6 +106,8 @@ Use fixtures and disposable vaults for the rehearsal. Run it twice, interrupt an
 
 ## 13. Verification and completion
 
+Local acceptance evidence and test limitations are recorded in section 4 of `docs/knowledge-compiler-plan.md`. The isolated Web instances run the feature checkout. The production actions listed in section 2 remain owner-controlled.
+
 Use a fresh temporary `PASEO_HOME`, an available loopback port, relay disabled, the current development checkout and a separate browser session. Confirm the browser and CLI point to the same isolated instance and the plugin is running. For distributed tests, add a second isolated host with a one-way registered route and a separate local memory server.
 
 Collect repeatable evidence for each acceptance group.
@@ -117,7 +119,7 @@ Collect repeatable evidence for each acceptance group.
 - [x] Local-only mode works without a server. Multi-host tests demonstrate direct server reads, concurrent queries, denied access, delayed sync, interrupted transfer, deduplication, coordinator downtime, server fallback and automatic return to normal.
 - [x] Migration rehearsal and rollback pass using test data. The feature works independently of MemoraX in the isolated environment.
 - [x] UI walkthroughs and screenshots cover the affected flows. Record actual provider and platform coverage separately from simulations.
-- [ ] The plan, Agent guide, installation and maintenance instructions, remote deployment templates and scripts are current. Verified commits are on the personal fork's development branch.
-- [ ] Keep the isolated Web instance and demo data available for review. Recheck the URL and plugin status immediately before delivery.
+- [x] The plan, Agent guide, installation and maintenance instructions, remote deployment templates and scripts are current. Verified commits are on the personal fork's development branch.
+- [x] Keep the isolated Web instance and demo data available for review. Recheck the URL and plugin status immediately before delivery.
 
 Deliver a final report in Chinese with the working URL and starting flow, installed paths and versions, startup and recovery commands, branch and commit, test evidence, remaining limitations and steps for deploying the future server. Provide clickable links and their raw addresses. Distinguish actual local deployment, controlled multi-host tests and deferred production actions. Report any unverified in-scope deliverable explicitly. Finish when the local acceptance conditions are met.
