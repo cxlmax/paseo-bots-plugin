@@ -279,9 +279,19 @@ The isolated coordinator and worker loaded the branch in Paseo 0.22.4. A real Co
 
 **Pass when** a completed multi-Agent task produces one reviewed, reusable project decision that another authorized client can retrieve.
 
-### Production work awaiting owner authorization
+### Phase 9 — Consolidate MemoraX across the full Paseo fleet
 
-Pause the previous production writers, reconcile the final personal delta and enable the new provider for daily Paseo. Retire the previous hooks and clients after the owner accepts the rollback drill and migration report. The synchronized review vault contains demonstration data.
+Use the private execution plan in `%LOCALAPPDATA%\PaseoKC\MemoraX-Migration\PLAN.md` on the coordinator. Keep the device register, original documents, account mapping, encrypted snapshots, normalized inputs, staging vault and reconciliation reports outside Git. The synchronized Web demonstration has a separate vault.
+
+- [x] Inventory the daily daemon and its registered peers through verified Host Routes. Include background workspaces, recent project suggestions, shared published baselines and repository-local bundles. Count each location once per host. Track unavailable paths and distinguish an unpublished maintenance attempt from a published bundle.
+- [x] Collect the first private snapshot. Verify source size, modification time and content twice, then decrypt and verify every captured file against the ledger. Import screened records into an isolated vault with publishing disabled. Verify exact content, MCP retrieval, resumption, repeat import and rollback on a copy with a later edit or addition.
+- [ ] Re-enumerate the fleet at the final freeze. Reconcile offline, disabled, new and retired devices and historical account locations. Resolve each missing project or unavailable source explicitly. Keep current and retired identities separate until ownership and scope equivalence are established.
+- [ ] Obtain complete Coding and Work exports for each identity, including current and legacy workspace scopes, general chats, archived items, document and image originals, relationships, revisions and deletion state. Verify account inventories, per-scope totals and pagination against the export. A search sample cannot establish coverage.
+- [ ] Review flagged pages and historical procedures. Link raw evidence to its source documents. Preserve originals, ordered fragments, aliases, permissions and provenance. Verify byte-level recovery and scope-level access after conversion. Track files awaiting review outside the importer's own source list as well.
+- [ ] Pause prior writers and drain jobs. Capture the last delta, verify the target baseline, merge by stable identity and publish under the authorized coordinator. Require matching sequences, content, grant generations, deletion markers and zero pending events. Restore to a fresh directory and verify authorized and denied reads from each actual worker.
+- [ ] Switch daily Paseo after acceptance. Validate independent clients, reminders and capture workflows before retiring their previous integrations. Keep one active writer and retain post-switch edits during any rollback.
+
+**Pass when** every source has an independently verified disposition, all active records and supporting assets are recoverable, all gaps are resolved and `acceptedGaps` is empty. The CLI's `ready` flag covers declared inputs. Check the entire fleet ledger and change window separately. Keep the prior system available through owner acceptance.
 
 ## 5. Verification for implementation changes
 

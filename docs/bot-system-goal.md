@@ -7,7 +7,7 @@ The development checkout is `D:\workspaces\Bot-kc` on `feature/knowledge-compile
 ## 1. Start here
 
 1. Read `AGENTS.md`, `DESIGN.md`, `README.md`, `docs/agent-guide.md`, `docs/common-mistakes.md` and `docs/knowledge-compiler-plan.md` in full. Inspect the current source, installed host capabilities, Git state and existing work before editing.
-2. Use `docs/knowledge-compiler-plan.md` as the implementation checklist. Its eight phases cover memory, routing, continuity, synchronization and migration. This brief defines the full product scope and the boundary between local work and later production operations.
+2. Use `docs/knowledge-compiler-plan.md` as the implementation checklist. Its nine phases cover memory, routing, continuity, synchronization and migration across Paseo hosts. This brief defines the full product scope and the boundary between local work and later production operations.
 3. Reconcile the checklist with the checkout. Add missing tasks from this brief. Split staging exercises from production actions wherever a checkbox combines both. Mark a task complete only when verified. Record the evidence, limitations and next action at each milestone so a new session can resume.
 4. Work in dependency order. Test each increment, repair recoverable failures and continue through the next phase. If a dependency is blocked, advance independent work. Keep the coordinator responsible for integration, code review, testing and the final report. Independent modules may be developed in parallel by local development Agents with distinct file ownership.
 
@@ -19,7 +19,7 @@ The development checkout is `D:\workspaces\Bot-kc` on `feature/knowledge-compile
 
 **Authorized remote deployment.** Use the Linux server selected by the owner on December 31, 2026. Connect the isolated coordinator and verify direct child reads over public HTTPS. Test scoped fallback, automatic catch-up and continued use of the same worker. Verify certificate renewal and service restart. Keep the server address and credentials in private deployment settings.
 
-**Deferred until the owner explicitly authorizes them** are switching the daily Paseo installation, importing real personal memory in bulk, disabling global MemoraX hooks and uninstalling MemoraX. Keep the daily installation and personal records usable throughout development.
+**Fleet migration.** The owner requested all MemoraX memory across connected Paseo machines. Follow phase 9 and the coordinator's private execution plan. Reconcile all machines and account scopes before the daily switch. Keep the existing clients available through owner acceptance of the migration and rollback results. Disabling global hooks and uninstalling MemoraX remain separate owner decisions.
 
 ## 3. Product outcome
 
@@ -92,11 +92,13 @@ Use `DESIGN.md`, existing Paseo controls, `client/ui.tsx` and localized strings.
 
 Walk through real interactions in English and Simplified Chinese, light and dark themes, different font sizes and narrow layouts. Cover loading, empty, error, retry and approval states. Follow the repository's design review and screenshot requirements. Keep evidence free of private chats, credentials and identifying host details.
 
-## 11. Rehearse migration
+## 11. Rehearse migration and consolidate the fleet
 
 Inventory supported export mechanisms for MemoraX Personal, Procedure, Coding, Repo and Work Memory, plus Bot and Team memory. Implement preview, stable source mapping, deduplication, provenance and version preservation, resumable import, reconciliation and rollback.
 
 Use fixtures and disposable vaults for the rehearsal. Run it twice, interrupt and resume once, then verify counts, permissions, Chinese text, history and missing-source reporting. Demonstrate independent capture, retrieval, edits and automatic recall in an isolated session with MemoraX excluded. Document export gaps and leave production cutover pending owner acceptance.
+
+For actual consolidation, maintain a private source ledger per host, identity and scope. Collect a first snapshot and all subsequent changes, verify cloud totals independently and account for historical sources and attachments. Use the same scoped access rules on the coordinator and receiver. A complete migration requires zero unexplained omissions and a successful clean restore.
 
 ## 12. Git and delivery workflow
 
