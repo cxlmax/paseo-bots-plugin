@@ -1,4 +1,7 @@
 import { createHmac } from "node:crypto";
+import { lstat } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { execCommand } from "@getpaseo/plugin/server";
 import { clearTimeout, setTimeout } from "node:timers";
 import { setTimeout as wait } from "node:timers/promises";
 import { z } from "zod";
@@ -23,18 +26,57 @@ export function endpoint(value: string) {
   return url.href.replace(/\/(?:mcp\/?)?$/, "");
 }
 
-function secrets() {
-  const sync = process.env.KC_SYNC_SECRET;
-  const grant = process.env.KC_GRANT_SECRET;
+type Identity = { sync: string; grant: string; server: string; vault: string };
+
+// An ordinary desktop restart has no launcher-provided credentials. Keep the
+// decrypted identity in this plugin instance, outside the daemon environment.
+export async function desktopIdentity(root: string) {
+  if (process.platform !== "win32") return;
+  const file = join(root, "knowledge-identity.dpapi");
+  const info = await lstat(file).catch(error => {
+    if (error.code !== "ENOENT") throw error;
+    return undefined;
+  });
+  if (!info) return;
+  if (!info.isFile() || info.size > 65536) throw Error("KC_AUTH");
+  try {
+    const script = [
+      "$ErrorActionPreference = 'Stop'",
+      "Add-Type -AssemblyName System.Security",
+      "$bytes = [IO.File]::ReadAllBytes($env:PASEO_IDENTITY_FILE)",
+      "$plain = [Security.Cryptography.ProtectedData]::Unprotect($bytes, $null, 'CurrentUser')",
+      "[Console]::OpenStandardOutput().Write($plain, 0, $plain.Length)",
+    ].join("\n");
+    const powershell = join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    const { stdout } = await execCommand(powershell, ["-NoProfile", "-NonInteractive", "-Command", script], {
+      env: { ...process.env, PASEO_IDENTITY_FILE: file }, timeout: 8000,
+    });
+    return z.strictObject({ sync: z.string(), grant: z.string(), server: z.string(), vault: z.string() }).parse(JSON.parse(stdout));
+  } catch {
+    throw Error("KC_AUTH");
+  }
+}
+
+export type CoordinatorIdentity = Identity | null | undefined;
+
+export function bindIdentity(identity: CoordinatorIdentity, vault: string) {
+  if (identity && resolve(identity.vault).toLowerCase() !== resolve(vault).toLowerCase()) return null;
+  return identity;
+}
+
+function secrets(server: string, identity?: CoordinatorIdentity) {
+  if (identity === null || (identity && endpoint(identity.server) !== endpoint(server))) throw Error("KC_AUTH");
+  const sync = identity ? identity.sync : process.env.KC_SYNC_SECRET;
+  const grant = identity ? identity.grant : process.env.KC_GRANT_SECRET;
   if (!sync || !grant || Buffer.byteLength(sync) < 32 || Buffer.byteLength(grant) < 32 || grant === sync) throw Error("KC_AUTH");
   return { sync, grant };
 }
 
-export function signGrant(server: string, scope: string, sub: string, minSeq: number, grantVersion: number): ReadGrant {
+export function signGrant(server: string, scope: string, sub: string, minSeq: number, grantVersion: number, identity?: CoordinatorIdentity): ReadGrant {
   const exp = Math.floor(Date.now() / 1000) + 600;
   if (!server) return { server, scope, exp, sub, minSeq };
   const payload = Buffer.from(JSON.stringify({ scope, sub, exp, grantVersion })).toString("base64url");
-  const token = payload + "." + createHmac("sha256", secrets().grant).update(payload).digest("base64url");
+  const token = payload + "." + createHmac("sha256", secrets(server, identity).grant).update(payload).digest("base64url");
   return { scope, server: endpoint(server), exp, sub, token, minSeq };
 }
 
@@ -71,16 +113,16 @@ async function request(url: string | URL, init: RequestInit, signal: AbortSignal
 
 export async function syncExport(server: string, scope: string): Promise<unknown> {
   const response = await request(endpoint(server) + "/sync?scope=" + encodeURIComponent(scope) + "&export=1", {
-    headers: { Authorization: "Bearer " + secrets().sync },
+    headers: { Authorization: "Bearer " + secrets(server).sync },
   }, AbortSignal.timeout(15000));
   if (!response.ok) throw Error("KC_PROTOCOL");
   return response.json();
 }
 
-export async function syncRequest(server: string, scope: string, event?: Publication) {
+export async function syncRequest(server: string, scope: string, event?: Publication, identity?: CoordinatorIdentity) {
   const url = endpoint(server) + "/sync" + (event ? "" : "?scope=" + encodeURIComponent(scope));
   const response = await request(url, {
-    headers: { Authorization: "Bearer " + secrets().sync, "Content-Type": "application/json" },
+    headers: { Authorization: "Bearer " + secrets(server, identity).sync, "Content-Type": "application/json" },
     method: event ? "POST" : "GET", body: event ? JSON.stringify(event) : undefined,
   }, AbortSignal.timeout(8000));
   if (response.status === 409) {
@@ -90,7 +132,7 @@ export async function syncRequest(server: string, scope: string, event?: Publica
   return z.object({ scope: z.literal(scope), seq: z.number().int().nonnegative(), digest: z.string().optional() }).parse(await response.json());
 }
 
-export function createPublisher(vault: KnowledgeVault, server: string, signal: AbortSignal) {
+export function createPublisher(vault: KnowledgeVault, server: string, signal: AbortSignal, identity?: CoordinatorIdentity) {
   const queue = createSerialQueue();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let failures = 0;
@@ -101,7 +143,7 @@ export function createPublisher(vault: KnowledgeVault, server: string, signal: A
     if (signal.aborted) return;
     let snapshot = await vault.snapshot(scope);
     if (reconcile) {
-      const remote = await syncRequest(server, scope);
+      const remote = await syncRequest(server, scope, undefined, identity);
       if (signal.aborted) return;
       if (remote.seq > snapshot.seq) throw Error("KC_CONFLICT");
       if (remote.seq === snapshot.seq && remote.digest === manifest(snapshot.entries)) {
@@ -115,7 +157,7 @@ export function createPublisher(vault: KnowledgeVault, server: string, signal: A
     }
     for (const event of snapshot.pending) {
       if (signal.aborted) return;
-      const ack = await syncRequest(server, scope, event);
+      const ack = await syncRequest(server, scope, event, identity);
       if (ack.seq !== event.seq) throw Error("KC_CONFLICT");
       await acknowledge(scope, event.seq);
     }
@@ -145,7 +187,7 @@ export function createPublisher(vault: KnowledgeVault, server: string, signal: A
       timer = undefined;
       try {
         const scopes = await vault.scopes();
-        if (!scopes.length) await syncRequest(server, "knowledge:health");
+        if (!scopes.length) await syncRequest(server, "knowledge:health", undefined, identity);
         for (const scope of scopes) await send(scope, reconcile);
         error = undefined;
         failures = 0;

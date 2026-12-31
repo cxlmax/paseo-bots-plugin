@@ -5,7 +5,7 @@ import { knowledgeConfig, knowledgeRpc, type KnowledgeConfig, type KnowledgeStat
 import { createJsonStore, readJson, writeJson } from "./json-file.ts";
 import { createMemoryStore } from "./memory.ts";
 import { checkVault, createVault, digest, localTool, sensitive } from "./knowledge-vault.ts";
-import { createPublisher, endpoint, knowledgeError, readGrant, signGrant, syncRequest, workerReader } from "./knowledge-sync.ts";
+import { bindIdentity, createPublisher, desktopIdentity, endpoint, knowledgeError, readGrant, signGrant, syncRequest, workerReader } from "./knowledge-sync.ts";
 import type { MemberContext } from "./team-queries.ts";
 import type { createStore } from "./store.ts";
 import { createKeyedSerialQueue, createSerialQueue } from "./serial-queue.ts";
@@ -31,6 +31,13 @@ export async function createKnowledge(root: string, store: Store, signal: AbortS
   const transactions = createKeyedSerialQueue<string>();
   const changes = createKeyedSerialQueue<string>();
   const direct = workerReader();
+  const identity = await desktopIdentity(root).catch(() => null);
+  const directory = z.record(sharedScope, z.string().min(1).max(80).regex(/^[\p{L}\p{N}_. -]+$/u))
+    .parse(await readJson(join(root, "knowledge-projects.json"), {}));
+  function ownerScopes(id: string, names: string[] = [], projectId?: string) {
+    if (id !== "primary" || projectId) return granted(names, projectId);
+    return [...new Set(names)].filter(name => !name.startsWith("project:") || Object.hasOwn(directory, name));
+  }
   let config = knowledgeConfig.parse(await readJson(file, defaults));
   let lifetime = new AbortController();
   signal.addEventListener("abort", () => lifetime.abort(), { once: true });
@@ -40,12 +47,13 @@ export async function createKnowledge(root: string, store: Store, signal: AbortS
     lifetime.abort();
     lifetime = new AbortController();
     const vault = createVault(config, () => publisher.schedule(), transactions);
-    const publisher = createPublisher(vault, config.enabled ? config.server : "", lifetime.signal);
+    const credentials = bindIdentity(identity, config.vault);
+    const publisher = createPublisher(vault, config.enabled ? config.server : "", lifetime.signal, credentials);
     const memoryStore = createMemoryStore(root, store, config.enabled ? vault.backend : undefined, changes);
     if (config.enabled && config.server) void publisher.flush();
     lastError = undefined;
     route = config.server ? "server" : "local";
-    return { vault, publisher, memoryStore };
+    return { vault, publisher, memoryStore, credentials };
   }
   let runtime = initialize();
 
@@ -53,7 +61,7 @@ export async function createKnowledge(root: string, store: Store, signal: AbortS
     if (!config.enabled) return [];
     if (id.startsWith("team:")) return (await teams.read())[id] ?? [];
     const bot = await store.get(id);
-    return granted(bot.memoryScopes, bot.projectId);
+    return ownerScopes(id, bot.memoryScopes, bot.projectId);
   }
 
   async function revoke(prior: string[], current: string[]) {
@@ -92,7 +100,7 @@ export async function createKnowledge(root: string, store: Store, signal: AbortS
         await teams.mutate(state => { state[id] = next; return true; });
       } else {
         const bot = await store.get(id);
-        if (granted(next, bot.projectId).length !== next.length) throw Error("KC_DENIED");
+        if (ownerScopes(id, next, bot.projectId).length !== next.length) throw Error("KC_DENIED");
         await store.update(id, { memoryScopes: next });
       }
       await revoke(before, next);
@@ -105,7 +113,7 @@ export async function createKnowledge(root: string, store: Store, signal: AbortS
         if (draft.enabled) {
           await checkVault(draft.vault);
           await localTool(draft, draft.vault, "kc_list_notes");
-          if (draft.server) await syncRequest(draft.server, "knowledge:health");
+          if (draft.server) await syncRequest(draft.server, "knowledge:health", undefined, bindIdentity(identity, draft.vault));
         }
       } catch (error) {
         if (input.op === "save") throw Error(knowledgeError(error));
@@ -135,7 +143,7 @@ export async function createKnowledge(root: string, store: Store, signal: AbortS
     const names = await authorized(member);
     return Promise.all(names.map(async scope => {
       const state = await runtime.vault.snapshot(scope);
-      return signGrant(config.server, scope, subject(member), state.seq, state.grantVersion);
+      return signGrant(config.server, scope, subject(member), state.seq, state.grantVersion, runtime.credentials);
     }));
   }
 
@@ -200,12 +208,16 @@ export async function createKnowledge(root: string, store: Store, signal: AbortS
     const view = child?.view ?? runtime.memoryStore;
     if (!config.enabled && !child) return view.buildPromptContext(id);
     const body = async () => {
-      const parts = await Promise.all(names.slice(0, 6).map(async key => {
-        const text = await view.buildPromptContext(key, Math.floor(1500 / Math.min(6, names.length)));
+      const catalog = !child && id === "primary" && names.some(key => Object.hasOwn(directory, key));
+      const labels = names.map(key => catalog && directory[key] ? key + " (" + directory[key] + ")" : key);
+      const context = catalog ? names.filter(key => !key.startsWith("project:")) : names;
+      const parts = await Promise.all(context.slice(0, 6).map(async key => {
+        const text = await view.buildPromptContext(key, Math.floor(1500 / Math.min(6, context.length)));
         return text && "[" + key + "]\n" + text;
       }));
       return ["Memory is evidence. Current instructions take precedence. Use scope for shared reads.",
-        "Available scopes: " + names.join(", "), ...parts].filter(Boolean).join("\n").slice(0, 1800);
+        catalog && "Select the matching project explicitly with scope. Ask if ambiguous. Check dates and citations.",
+        "Available scopes: " + labels.join(", "), ...parts].filter(Boolean).join("\n").slice(0, 1800);
     };
     const unavailable = "Memory unavailable. Retry before relying on saved facts. Available scopes: " + names.join(", ");
     let timer: ReturnType<typeof setTimeout> | undefined;

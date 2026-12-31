@@ -65,6 +65,10 @@ Stop the selected instance with `& $cli daemon stop --home $env:PASEO_HOME`. Use
 
 ### Data and access
 
+On Windows the coordinator may keep a `knowledge-identity.dpapi` file alongside its plugin `knowledge.json`. Provision it as the desktop account using Windows ProtectedData with CurrentUser scope, no extra entropy and a UTF-8 JSON payload containing the existing `sync` and `grant` strings, the exact `server` origin and absolute `vault` path. Use a private directory. The running plugin reads it once per load. Reload after rotation. A missing file selects the launcher environment. An unreadable file, a mismatched origin or a different vault fails authentication. Keep this file off worker machines. Reprovision for a new Windows account.
+
+An optional `knowledge-projects.json` in the same directory maps project scopes to short project names. The unbound primary Bot can select registered projects that also appear in its explicit grants. Only the names enter its initial prompt. An assigned worker requires a matching project and a current task grant.
+
 Each scope lives under `scopes/<sha256(scope)>`. The coordinator commits records, revision numbers, outbound events, delivery acknowledgements, the grant generation and hashed deletion markers in `.paseo.json`. It renders currently visible notes as `wiki/memory/<sha256(id)>.md` with an OKF index and activity log. Both directory and file names use the lower-case hexadecimal SHA-256 of the original UTF-8 identifier. An interrupted render resumes on access. A note includes its original memory URI, stable ID and revision. Archive and expiry remove it from normal lookup. Permanent removal records a hash of the source event or ID to block replay.
 
 Keep the vault, exports, reports and migration metadata private to the coordinator's OS identity. Assign each host a separate data directory. Grant workers access through the plugin. The coordinator checks scope assignment and project identity. Private Bot and Team records and personal notes stay outside worker grants. The server stores synchronized private records for coordinator moves, so its state directory and its publishing identity require the same access protection as the coordinator. Previously delivered excerpts can remain in provider sessions.
@@ -204,6 +208,22 @@ node --experimental-strip-types deploy/kc/migrate.mjs rollback $kcPlan
 Verify the post-switch note, resolve each changed record, and compare counts and grants. If using a replica, run `publish` and `checkpoint` again and verify the recovered worker view. Reconcile any retained deltas into the selected recovery system before enabling that writer. Returning to legacy production storage requires owner acceptance and a reviewed transfer of compatible post-switch changes. Retain exceptions separately for review. Production migration and retirement of existing hooks require owner acceptance.
 
 ## Verification and upgrades
+
+### Reviewing and curating a vault
+
+Use the absolute path to a protected review folder. The preview reads committed journals without rendering or publishing notes. Schedule the first command for recurring review and keep the decision batch in its own file. Review the scope, source, revision, same-scope duplicates and expiration state. Resolve ambiguous claims against repository and deployment evidence. Leave uncertain claims under review.
+
+```powershell
+node --experimental-strip-types deploy/kc/curate.mjs preview "$private/migration.json" "$private/review.json"
+node --experimental-strip-types deploy/kc/curate.mjs preview "$private/migration.json" "$private/batch.json" "$private/decisions.json"
+node --experimental-strip-types deploy/kc/curate.mjs apply "$private/migration.json" "$private/batch.json"
+node --experimental-strip-types deploy/kc/curate.mjs resume "$private/migration.json" "$private/batch.json"
+node --experimental-strip-types deploy/kc/curate.mjs rollback "$private/migration.json" "$private/batch.json"
+```
+
+Decision rows use `scope`, `id`, `revision`, `content` (SHA-256 of the exact UTF-8 detail), `reason`, `sourceIds` and `disposition`. Allowed dispositions are `current`, `reference`, `history`, `evidence`, `temporary` and `review`. Supply optional `title`, `summary` and `category` for approved notes. The full original detail stays attached. The preview links equivalent approved entries within the same scope. Distinct conditions and uncertain matches need review. Inspect the private project index in the preview before applying.
+
+Stop all writers for changes. Verify the saved batch and take a checkpoint first. The migration lock serializes administrative writes. After an interrupted process, confirm exclusive access and remove a stale lock only after checking its owner. Resume with the same batch. Rollback restores fields at a new revision, preserving independent additions and flagging conflicting revisions. Reopen the publisher, verify acknowledgements and create a new recovery checkpoint. Check the original migration against the preserved baseline.
 
 Run the isolated protocol and migration suite from the development checkout. The tests create temporary vaults and loopback processes, exercise the real upstream CLI and stdio reader, and clean up their own test data.
 

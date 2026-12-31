@@ -153,6 +153,10 @@ On two isolated hosts with a one-way connection, create Artist on the destinatio
 
 ## 04 Memory and scope
 
+For a desktop coordinator, provision a private Windows user-bound identity under the plugin data directory as described in the operations guide. Restart the plugin and check sync without shell credentials. Verify that a different server or vault fails authentication. A project directory can label the explicit grants of an unbound primary Bot. Ask it to select the named project before calling the memory tools with `scope`. A project-bound Bot and a worker still require the exact project. Verify that worker prompts omit the coordinator's project directory and personal entries.
+
+Use `deploy/kc/curate.mjs preview` to inspect provenance and produce a protected review file. Use the coordinator's offline maintenance window for apply, resume or rollback. Review changed or uncertain notes, including expired settings, before relying on them. To verify a batch, compare IDs, original evidence and citations, retry the batch, and restore the same batch in a copy after a separate edit. Run `node --experimental-strip-types --test tests/knowledge-curation.test.mjs` and the KC integration suite. Keep generated reports outside the checkout.
+
 ### Knowledge Compiler
 
 On the coordinator host, follow `docs/knowledge-compiler-operations.md` to install and check the local reader. In **General → Knowledge Compiler**, enable the integration, enter absolute paths on that host, check the connection and save. Leave the sync address blank for local use. The bundled Windows launcher can find the installed Paseo CLI when the desktop daemon lacks a global CLI on PATH. The plugin starts the local MCP process on demand. Existing installations use their built-in store until switched. Changing this setting selects a writer and requires a separate, reviewed import to bring over previous records.
