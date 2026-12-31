@@ -1,5 +1,9 @@
 # Common mistakes
 
+## Losing new replies after a member publishes
+
+A member can use its own public post sequence as the next history cursor. The durable read position may still point to the preceding message. Accept the newer cursor when every intervening post belongs to that member. Reject a cursor beyond the end or across another member's unread result. Commit read progress on successful turn completion. In `tests/teams.test.mjs`, verify a returning reviewer after two parallel replies and the existing interrupted-turn and pagination cases.
+
 ## Reusing a session after its access changes
 
 A provider can retain excerpts from earlier assignments. Check the current project, host, assignment, workspace, provider and allowed scopes when resuming. Replace a worker whose earlier access exceeds its current grant. Clear dispatch grants at completion and restrict responses to the matching run key. Replace the previous prompt block on refresh so removed rules disappear. Verify with `tests/team-continuity.test.mjs`, `tests/memory-tools.test.mjs` and the dispatch rehearsal in `tests/kc-replica.mjs`.

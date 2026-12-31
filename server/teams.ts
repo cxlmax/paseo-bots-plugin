@@ -352,8 +352,8 @@ export function installTeams(server: PluginServerContext, deps: Dependencies) {
         return { text: JSON.stringify({ candidates, needsChoice: candidates.length > 1 }) };
       }
       const page = await updateSession(agent.id, live => {
-        const offset = historyOffset(live, agent.id);
-        if (offset === undefined || (after !== undefined && after > offset)) return;
+        const offset = historyOffset(live, agent.id, after);
+        if (offset === undefined) return;
         const posts = live.posts.slice(offset, offset + 30);
         const last = posts.at(-1)?.seq ?? offset;
         live.reading[agent.id] = last;

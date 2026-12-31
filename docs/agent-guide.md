@@ -439,6 +439,8 @@ Send at most ten files totaling 18 MiB over SMTP or 2 MiB through Microsoft Grap
 
 ## Continue and verify distributed Team work
 
+For a follow-up review, submit a second batch with two new prerequisite results. A returning member can read `team_history` with no cursor or continue after its own last published sequence. Verify that both replies appear once and that a cursor skipping another member's unread result is rejected.
+
 Create a Team with at least two available Bots. For another machine, register a Paseo Host Route from the coordinator and enable this plugin on the destination. The destination needs the Team worker RPC, a selectable provider and model, and access to its own approved project directory. The coordinator can retrieve replies and pending approvals over a one-way route. Use the destination session to review native permission requests. A peer with only one-shot delegation support can still receive `bot_delegate` or `bot_dispatch` tasks.
 
 Ask the coordinator to “Have the implementation specialist make the change, then have the reviewer verify it using the implementation checkpoint.” Send one `team_dispatch` batch. Pin an explicit choice with `member`, or supply `requires` for capability tags and enabled Skills and `projectId` for project matching. Give each prerequisite a `key` and reference it in `dependsOn`. The scheduler checks the whole graph before starting work. Team and Bot limits govern concurrency. Pause holds queued work while active turns finish. Stop cancels outstanding work. Check uncertain deliveries before retrying. A retry or transfer uses a new delivery ID.

@@ -68,8 +68,14 @@ export function discussion(team: string, main: string): Discussion {
 export function enqueue(d: Discussion, t: Task, to: string, text: string, from?: string, question?: string) {
   d.queue.push({ id: randomUUID(), at: Date.now(), taskId: t.id, to, from, text, question, state: "pending" });
 }
-export function historyOffset(d: Discussion, id: string) {
-  const offset = d.reading[id] ?? d.seen[id] ?? 0;
+export function historyOffset(d: Discussion, id: string, after?: number) {
+  let offset = d.reading[id] ?? d.seen[id] ?? 0;
+  // Publishing returns a sequence even when the last read ended one post earlier.
+  // Accept that cursor only across the caller's own posts.
+  if (after !== undefined && after > offset) {
+    if (after > d.posts.length || d.posts.slice(offset, after).some(post => post.agentId !== id)) return;
+    offset = after;
+  }
   for (let i = d.posts.length - 1; i >= offset; i--) {
     if (d.posts[i].agentId !== id) return offset;
   }

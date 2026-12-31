@@ -458,6 +458,20 @@ test("Team history is incremental, scoped to the receiving agent and committed o
   assert.deepEqual(await reader(), { unchanged: true });
 });
 
+test("a returning reviewer can continue after its own receipt without skipping a peer's reply", async () => {
+  const { historyOffset } = await import("../server/team-routing.ts");
+  const { d } = setup();
+  d.seen.reviewer = 2;
+  d.posts = ["linux", "windows", "reviewer", "linux", "windows"].map((agentId, i) => ({ agentId, seq: i + 1 }));
+  assert.equal(historyOffset(d, "reviewer", 3), 3);
+  assert.equal(historyOffset(d, "reviewer", 4), undefined);
+  assert.equal(historyOffset(d, "reviewer", 99), undefined);
+  assert.equal(historyOffset(d, "reviewer"), 2);
+  assert.equal(d.seen.reviewer, 2);
+  d.reading.reviewer = 5;
+  assert.equal(historyOffset(d, "reviewer", 3), undefined);
+});
+
 test("only active deliveries signal a handoff or a summary when there are no unread posts", async () => {
   const { historyOffset } = await import("../server/team-routing.ts");
   const { d, send } = setup();
