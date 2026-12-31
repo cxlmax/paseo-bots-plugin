@@ -8,6 +8,7 @@ import { digest, sensitive } from "./knowledge-vault.ts";
 export const EXTRACTOR_METADATA_KEY = "personal-assistants.memory-extractor";
 
 const EXPLICIT_BOT_TOOL_RE = /^bot_(?:mem_upsert|mem_forget|import|import_file|export|create)$/;
+const RECALL_TOOL_RE = /^(?:bot_mem_(?:ls|search|overview|read)|team_history)$/;
 const PASEO_TOOL_PREFIX_RE = /^(?:paseo[._]|mcp__paseo__)/;
 
 const TRIVIAL_ACK_RE = /^(ok|okay|好的|好|收到|谢谢|感谢|嗯|嗯嗯|行|可以|明白|没问题|thanks|thank you|got it)[。！!.\s]*$/i;
@@ -63,13 +64,15 @@ export async function extractTurnMemories(input: {
     : timeline.entries;
   if (!turnEntries.length) return false;
 
-  const skipExtraction = turnEntries.some((entry) => {
+  const tools = turnEntries.flatMap((entry) => {
     const item = entry.item as { type?: string; name?: string; mcp?: { server: string; tool: string } };
-    if (item.type !== "tool_call" && item.type !== "tool_use") return false;
-    if (item.mcp) return item.mcp.server === "paseo" && EXPLICIT_BOT_TOOL_RE.test(item.mcp.tool);
-    return typeof item.name === "string" && EXPLICIT_BOT_TOOL_RE.test(item.name.replace(PASEO_TOOL_PREFIX_RE, ""));
+    if (item.type !== "tool_call" && item.type !== "tool_use") return [];
+    if (item.mcp) return [item.mcp.server === "paseo" ? item.mcp.tool : ""];
+    return [typeof item.name === "string" ? item.name.replace(PASEO_TOOL_PREFIX_RE, "") : ""];
   });
-  if (skipExtraction) return false;
+  if (tools.some(name => EXPLICIT_BOT_TOOL_RE.test(name))) return false;
+  // A lookup can quote another scope. Keep its answer out of the private extractor.
+  if (input.reviewChanges && tools.length && tools.every(name => RECALL_TOOL_RE.test(name))) return false;
 
   const turnText = (type: "user_message" | "assistant_message") => turnEntries
     .filter(({ item }) => item.type === type)

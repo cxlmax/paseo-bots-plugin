@@ -190,7 +190,9 @@ Use the library selector in **Skills** to manage a Bot's private collection, its
 
 To verify the chat tool and review RPC, run `node tests/paseo-smoke.mjs --conversation` against an isolated Paseo host with Codex available. Check that each deletion creates a draft, that discarding preserves the Skill, and that a new confirmation deletes it. Recreate the Skill in settings before confirming a draft and verify that the replacement Skill needs a new confirmation. In Bot settings, verify that deleting a demo Skill still uses the settings flow.
 
-The automated regression tests cover explicit memory, Bot transfer and Bot creation tools in bare, `paseo.<tool>`, `mcp__paseo__<tool>`, and OpenCode `paseo_<tool>` timeline forms. External MCP tools with the same leaf name remain eligible for extraction.
+KC skips automatic capture when the turn's tools only read memory or Team history. Verify that a lookup of a shared note adds no private copy. The automated regression tests cover memory, Bot transfer and Bot creation tools in bare, `paseo.<tool>`, `mcp__paseo__<tool>`, and OpenCode `paseo_<tool>` timeline forms. External MCP tools with the same leaf name remain eligible for extraction.
+
+On a worker without a local coordinator, refresh Knowledge settings after an assignment to inspect its most recent remote read route and error. A Bot-specific query shows this result only for the last reader. Reloading or saving configuration clears the observation. Check `config.enabled` separately when verifying standalone Bot storage.
 
 
 ## 06 Scheduled tasks and run results

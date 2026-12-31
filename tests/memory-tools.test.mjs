@@ -210,7 +210,14 @@ test("memory extractor skips explicit memory and Bot creation tools and processe
     },
   });
 
-  for (const [name, type, shouldRun, mcp] of [
+  for (const [name, type, shouldRun, mcp, reviewChanges] of [
+    ["paseo.bot_mem_search", "tool_call", false, undefined, true],
+    ["mcp__paseo__bot_mem_read", "tool_use", false, undefined, true],
+    ["paseo_bot_mem_overview", "tool_call", false, undefined, true],
+    ["bot_mem_ls", "tool_call", false, undefined, true],
+    ["team_history", "tool_call", false, { server: "paseo", tool: "team_history" }, true],
+    ["bot_mem_read", "tool_call", true, { server: "external", tool: "bot_mem_read" }, true],
+    ["bot_mem_read", "tool_call", true, undefined, false],
     ["bot_mem_upsert", "tool_call", false],
     ["bot_import", "tool_call", false],
     ["paseo.bot_export", "tool_call", false],
@@ -237,7 +244,7 @@ test("memory extractor skips explicit memory and Bot creation tools and processe
         { turnId: "tools", item: { type, name, ...(mcp && { mcp }) } },
         { turnId: "tools", item: { type: "assistant_message", text: "I'll use English for briefs." } },
       ], '{"operations":[{"action":"noop"}]}'),
-      memory, botId: "primary", agentId: "agent-1", workspaceId,
+      memory, botId: "primary", agentId: "agent-1", workspaceId, reviewChanges,
       cwd: join(root, "bots", "primary", "workspace"), turnId: "tools",
       memoryExtractorModel: { provider: "codex", model: "mini" },
     });

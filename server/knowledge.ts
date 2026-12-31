@@ -43,6 +43,7 @@ export async function createKnowledge(root: string, store: Store, signal: AbortS
   signal.addEventListener("abort", () => lifetime.abort(), { once: true });
   let route: KnowledgeStatus["route"] = "local";
   let lastError: string | undefined;
+  let lastWorkerRead: Pick<KnowledgeStatus, "route" | "error"> & { botId: string } | undefined;
   function initialize() {
     lifetime.abort();
     lifetime = new AbortController();
@@ -52,6 +53,7 @@ export async function createKnowledge(root: string, store: Store, signal: AbortS
     const memoryStore = createMemoryStore(root, store, config.enabled ? vault.backend : undefined, changes);
     if (config.enabled && config.server) void publisher.flush();
     lastError = undefined;
+    lastWorkerRead = undefined;
     route = config.server ? "server" : "local";
     return { vault, publisher, memoryStore, credentials };
   }
@@ -72,7 +74,10 @@ export async function createKnowledge(root: string, store: Store, signal: AbortS
 
   async function status(id?: string): Promise<KnowledgeStatus> {
     const base = { config, scopes: id ? await scopes(id) : undefined };
-    if (!config.enabled) return { ...base, route: "legacy", ready: true, pending: 0 };
+    if (!config.enabled) {
+      const read = !id || lastWorkerRead?.botId === id ? lastWorkerRead : undefined;
+      return { ...base, route: read?.route ?? "legacy", ready: !read?.error, error: read?.error, pending: 0 };
+    }
     try {
       await checkVault(config.vault);
       let pending = 0;
@@ -181,12 +186,17 @@ export async function createKnowledge(root: string, store: Store, signal: AbortS
           const response = await direct(grant, async () => memory.array().parse(await ask({
             op: "read", scope, minSeq: grant.minSeq,
           })));
-          route = response.route;
-          lastError = undefined;
+          if (member.remote) lastWorkerRead = { botId: member.botId, route: response.route };
+          else {
+            route = response.route;
+            lastError = undefined;
+          }
           return response.entries.filter(available);
         } catch (cause) {
-          lastError = knowledgeError(cause);
-          throw Error(lastError);
+          const error = knowledgeError(cause);
+          if (member.remote) lastWorkerRead = { botId: member.botId, route: "offline", error };
+          else lastError = error;
+          throw Error(error);
         }
       },
       async save() { throw Error("KC_DENIED"); },

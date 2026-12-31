@@ -1,5 +1,13 @@
 # Common mistakes
 
+## Copying recalled evidence into new memory
+
+A read-only reply can repeat a note from another project or a Team. Running extraction on that reply can create a second private copy with its own lifetime. Before starting the KC helper, check the current turn's tools and their MCP origin. Skip turns whose tools only recall memory or Team history. Exercise the supported tool names, legacy capture and an external tool with the same name in `tests/memory-tools.test.mjs`. Ask for a stored reference in a new chat and verify the private record count stays flat.
+
+## Confusing the coordinator configuration with the worker route
+
+A remote worker can read a replica using a temporary assignment even when its local coordinator is disabled. Track the last remote read separately, scope it to the relevant Bot and clear the error on recovery. In `tests/kc-replica.mjs` check the worker, an unrelated Bot, a rejected grant, an outage and the recovered route.
+
 ## Losing new replies after a member publishes
 
 A member can use its own public post sequence as the next history cursor. The durable read position may still point to the preceding message. Accept the newer cursor when every intervening post belongs to that member. Reject a cursor beyond the end or across another member's unread result. Commit read progress on successful turn completion. In `tests/teams.test.mjs`, verify a returning reviewer after two parallel replies and the existing interrupted-turn and pagination cases.

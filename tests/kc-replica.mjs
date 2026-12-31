@@ -498,6 +498,9 @@ test("a coordinator, two grants and an independent reader enforce approval, fres
   reads = 0;
   const cold = performance.now();
   assert.equal((await child.view.search(scope, { query: "古树" })).results[0].id, rule.entry.id);
+  assert.equal((await reader.status()).route, "server");
+  assert.equal((await reader.status("worker")).route, "server");
+  assert.equal((await reader.status("primary")).route, "legacy");
   const warm = performance.now();
   const concurrent = await Promise.all(Array.from({ length: 4 }, async () => {
     const worker = await reader.worker({ ...details, remote: true, grants }, ask);
@@ -512,6 +515,7 @@ test("a coordinator, two grants and an independent reader enforce approval, fres
   await assert.rejects(stale.view.ls(scope), /KC_STALE/);
   const expired = await reader.worker({ ...details, remote: true, grants: [{ ...grants[0], exp: 1 }] }, ask);
   await assert.rejects(expired.view.ls(scope), /KC_AUTH/);
+  assert.equal((await reader.status()).error, "KC_AUTH");
   assert.equal(reads, 0);
   await stop();
   const edit = await service.memory.upsert(scope, { ...rule.entry, mode: "update", l2: "更正巡查格式" });
@@ -519,6 +523,7 @@ test("a coordinator, two grants and an independent reader enforce approval, fres
   assert.equal(outage.error, "KC_OFFLINE");
   assert.equal(outage.pending, 1);
   assert.equal((await child.view.read(scope, { target: rule.entry.id })).entry.revision, edit.entry.revision);
+  assert.equal((await reader.status()).route, "fallback");
   assert.equal(reads, 1);
   lifetime.abort();
   await start();
@@ -529,6 +534,8 @@ test("a coordinator, two grants and an independent reader enforce approval, fres
   await delay(1300);
   const directAgain = await reader.worker({ ...details, remote: true, grants: await recovered.issueGrants(details) }, ask);
   assert.equal((await directAgain.view.read(scope, { target: rule.entry.id })).entry.revision, 2);
+  assert.equal((await reader.status()).route, "server");
+  assert.equal((await reader.status()).error, undefined);
   assert.equal(reads, 1);
   await recovered.handle({ op: "grants", id: "team:" + teamId, scopes: [] });
   await assert.rejects(directAgain.view.ls(scope), /KC_DENIED/);
