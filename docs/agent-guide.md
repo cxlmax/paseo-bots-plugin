@@ -153,6 +153,16 @@ On two isolated hosts with a one-way connection, create Artist on the destinatio
 
 ## 04 Memory and scope
 
+### Isolated credential service rehearsal
+
+Use `deploy/credential-vault` with Go 1.26 or later. Run `go mod verify`, `go vet ./...` and `go test -count=2 ./...` there. The tests generate throwaway identities and values, use loopback TLS, and close the disposable services. The module has its own database, signing keys, mutual TLS identities and operation receipts. The record stream binds the vault, entry, previous checkpoint, revision, policy generation, recipient fingerprints, deletion state and ciphertext. Each encrypted update includes the writer and offline recovery recipient. Verify an interrupted publication, a retry, independent recovery, refusal of old snapshots and a device change with a fresh ciphertext. Replace the value at the source before treating an old credential as retired.
+
+The fixed HTTPS health executor requires an independently approved target, an authenticated task binding, a current signed revision and a single-use approval. The trusted caller must check the active assignment and current roster on each freshness request. Test an unavailable relay, a revoked device, a substituted task, replay, redirect and response echo. Inspect only status, revision and counts. The relay sees pseudonymous record identifiers, recipient fingerprints, timing, size and update order.
+
+Daily Bot tools have no credential service capability in this build. Keep enrollment and real values outside chat, ordinary KC, packages and the provider environment. Before connecting an executor, verify an independent OS account and key store, protected owner input, an authenticated host IPC channel, persistent roster validation and a recovery ceremony on a clean device. Treat same-account shells and unverified callers as unavailable for unattended operations. Normal KC outage reads carry no authority over the credential service.
+
+### Knowledge Compiler verification
+
 Verify one cold search and a separate detail read on each worker after an idle interval. The direct MCP deadline is 2.5 seconds and the proxied deadline is 8 seconds for the complete handshake. A slow startup can show a retry hint while on-demand reads remain available. Check the slow CONNECT integration case alongside denial and outage tests.
 
 For a desktop coordinator, provision a private Windows user-bound identity under the plugin data directory as described in the operations guide. Restart the plugin and check sync without shell credentials. Verify that a different server or vault fails authentication. A project directory can label the explicit grants of an unbound primary Bot. Ask it to select the named project before calling the memory tools with `scope`. A project-bound Bot and a worker still require the exact project. Verify that worker prompts omit the coordinator's project directory and personal entries.
