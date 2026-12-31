@@ -1,4 +1,4 @@
-# Goal — Complete Paseo Bots and deploy Knowledge Compiler locally
+# Goal — Complete Paseo Bots and synchronize Knowledge Compiler with the remote server
 
 Use this document as the execution brief for a single development goal in `D:\workspaces\Bot`. Implement, integrate, run and verify the system. Continue through all locally achievable deliverables, including the multi-host rehearsal and the final handoff.
 
@@ -13,13 +13,13 @@ The development checkout is `D:\workspaces\Bot-kc` on `feature/knowledge-compile
 
 ## 2. Scope and deployment boundary
 
-**Deliver locally now.** Build the complete plugin, install a real local Knowledge Compiler, run real local memory operations, and deliver a working isolated Paseo Web instance. Implement the future server and worker paths now. Rehearse them with independent local processes, separate state directories and real protocol calls.
+**Local delivery.** Build the complete plugin, install a real local Knowledge Compiler, run real local memory operations, and deliver a working isolated Paseo Web instance. Rehearse the server and worker paths with independent local processes, separate state directories and real protocol calls.
 
 **Until a server is configured**, provide a usable local-only mode. The main Bot reads the local vault. Authorized child Agents use the coordinator plugin's scoped reader. This mode must work with the simulated server stopped and without a main Bot model turn for each lookup.
 
-**After a server is configured**, child Agents query its synchronized copy directly. The coordinator supplies fallback reads during service outages. Test this mode on local loopback with disposable data. Prepare configuration templates, deployment scripts and a runbook so a later server installation requires configuration rather than another implementation cycle.
+**Authorized remote deployment.** Use the Linux server selected by the owner on December 31, 2026. Connect the isolated coordinator and verify direct child reads over public HTTPS. Test scoped fallback, automatic catch-up and continued use of the same worker. Verify certificate renewal and service restart. Keep the server address and credentials in private deployment settings.
 
-**Deferred until the owner explicitly authorizes them** are selecting or deploying a real remote server, modifying existing remote hosts or production services, switching the daily Paseo installation, importing real personal memory in bulk, disabling global MemoraX hooks and uninstalling MemoraX. Read-only compatibility checks on existing remote hosts are allowed. Keep the daily installation and personal records usable throughout development. Track deferred work separately from local completion.
+**Deferred until the owner explicitly authorizes them** are switching the daily Paseo installation, importing real personal memory in bulk, disabling global MemoraX hooks and uninstalling MemoraX. Keep the daily installation and personal records usable throughout development.
 
 ## 3. Product outcome
 
@@ -39,7 +39,7 @@ Upstream source — [Knowledge Compiler](https://github.com/GoogleCloudPlatform/
 - Connect the local MCP reader and CLI. Discover tool capabilities, validate schemas and implement missing operations through a maintainable adapter. Verify actual write, search, read, edit, archive, restore, delete, indexing, knowledge links, graph and Chinese retrieval behavior.
 - Provide start, stop, restart and health checks. Support automatic recovery on reboot or on-demand startup by the plugin. Verify persistence after a restart.
 - When compilation requires a model, use available authorized provider configuration with a selectable model. Keep credentials in the appropriate protected settings.
-- Document installation, operation, upgrades, migration, troubleshooting and the future server rollout.
+- Document installation, operation, upgrades, migration, troubleshooting and the deployed server.
 
 ## 5. Use one long-term memory system
 
@@ -106,7 +106,7 @@ Use fixtures and disposable vaults for the rehearsal. Run it twice, interrupt an
 
 ## 13. Verification and completion
 
-Local acceptance evidence and test limitations are recorded in section 4 of `docs/knowledge-compiler-plan.md`. The isolated Web instances run the feature checkout. The production actions listed in section 2 remain owner-controlled.
+Local and remote acceptance evidence and test limitations are recorded in section 4 of `docs/knowledge-compiler-plan.md`. The isolated Web instances run the feature checkout. The deferred actions listed in section 2 remain owner-controlled.
 
 Use a fresh temporary `PASEO_HOME`, an available loopback port, relay disabled, the current development checkout and a separate browser session. Confirm the browser and CLI point to the same isolated instance and the plugin is running. For distributed tests, add a second isolated host with a one-way registered route and a separate local memory server.
 
@@ -117,9 +117,10 @@ Collect repeatable evidence for each acceptance group.
 - [x] A natural-language objective selects roles, executes parallel and dependent work, verifies results and produces one consolidated reply. Exercise cancellation, handoff, retries, scheduling and worktree isolation.
 - [x] Two follow-ups reuse the intended member session. A new task gets its own session. A restart, a lost session and a provider change exercise safe recovery.
 - [x] Local-only mode works without a server. Multi-host tests demonstrate direct server reads, concurrent queries, denied access, delayed sync, interrupted transfer, deduplication, coordinator downtime, server fallback and automatic return to normal.
+- [x] The authorized remote receiver serves the isolated coordinator and worker over public HTTPS. Certificate replacement, access revocation, restart, outage fallback and automatic recovery pass with demonstration data.
 - [x] Migration rehearsal and rollback pass using test data. The feature works independently of MemoraX in the isolated environment.
 - [x] UI walkthroughs and screenshots cover the affected flows. Record actual provider and platform coverage separately from simulations.
 - [x] The plan, Agent guide, installation and maintenance instructions, remote deployment templates and scripts are current. Verified commits are on the personal fork's development branch.
 - [x] Keep the isolated Web instance and demo data available for review. Recheck the URL and plugin status immediately before delivery.
 
-Deliver a final report in Chinese with the working URL and starting flow, installed paths and versions, startup and recovery commands, branch and commit, test evidence, remaining limitations and steps for deploying the future server. Provide clickable links and their raw addresses. Distinguish actual local deployment, controlled multi-host tests and deferred production actions. Report any unverified in-scope deliverable explicitly. Finish when the local acceptance conditions are met.
+Deliver a final report in Chinese with the working URL and starting flow, installed paths and versions, startup and recovery commands, branch and commit, test evidence and remaining limitations. Provide clickable links and their raw addresses. Distinguish the deployed server, isolated Paseo instances and deferred production actions. Report any unverified in-scope deliverable explicitly.

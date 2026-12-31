@@ -14,7 +14,7 @@ The verified Windows setup uses Knowledge Compiler v1.4.7 at commit `d79386923d6
 | Local vault | `D:\data\KnowledgeCompiler` |
 | Python executable | `C:\Users\ASUS\miniconda3\envs\paseo-kc\python.exe` |
 | Adapter script | `D:\workspaces\KnowledgeCompiler\scripts\mcp_stdio.py` |
-| Sync server | Leave blank for local operation |
+| Sync server | Use the authorized HTTPS origin on the coordinator. A blank field selects local-only operation |
 
 Run the following PowerShell commands from the Bots checkout. The installer creates the environment through conda-forge, installs the pinned checkout and document extraction dependencies, and initializes an empty target. Supply `-Source`, `-Environment` and `-Vault` to use different locations. It checks the existing checkout and vault before modifying them. Use the second invocation for a read-only health check of an existing installation.
 
@@ -35,7 +35,16 @@ The upstream reader chooses a fallback vault for a missing directory. The plugin
 
 ### Reopen an isolated Web demonstration
 
-Keep the two isolated homes and the feature worktree in place. In PowerShell, use the review directory supplied at handoff. Choose the main settings below in one terminal. For the second terminal, set `$side = "worker"` and `$port = 18181`. Each terminal inherits its own proxy settings. The test receiver can stay stopped in local-only mode.
+The synchronized demonstration uses two isolated homes and the feature worktree. On the original Windows machine, the protected launcher in `%LOCALAPPDATA%\PaseoKC` selects the existing home and loopback port. For a stopped host, run the applicable command in its own PowerShell terminal under the account that set up synchronization.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\PaseoKC\Start-PaseoKC.ps1" -Side main
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\PaseoKC\Start-PaseoKC.ps1" -Side worker
+```
+
+Only the coordinator launcher decrypts the two random credentials in `replica.xml` using Windows account protection. The worker receives temporary grants with each assignment. A move to a new Windows account or machine requires provisioning fresh credentials. Keep the launch directory and the original review homes private. The review homes live in temporary storage. Preserve both homes before clearing temporary files.
+
+To inspect an existing instance in PowerShell, use the review directory supplied at handoff. For the worker, set `$side = "worker"` and `$port = 18181`.
 
 ```powershell
 $review = Read-Host "Existing demonstration directory containing main and worker"
@@ -52,7 +61,7 @@ $env:NO_PROXY = (@($env:NO_PROXY, "localhost", "127.0.0.1", "::1") -join ",")
 & $cli plugin ls --home $env:PASEO_HOME
 ```
 
-Start a stopped host with `& $cli daemon run --home $env:PASEO_HOME`. Close that foreground process with Ctrl+C to stop it, then repeat the command to restart. Reload a running plugin with `& $cli plugin reload personal-assistants --home $env:PASEO_HOME`. Check that the source directory matches the feature checkout and the status is `running`. In Web, open Maple for private memory or Host Route Lab for the continuing discussion. Under Team settings, inspect **Task history** and select the authorized shared area under **Memory**.
+Stop the selected instance with `& $cli daemon stop --home $env:PASEO_HOME`. Use the launcher above to restart it. Reload a running plugin with `& $cli plugin reload personal-assistants --home $env:PASEO_HOME`. Check that the source matches the feature checkout and the status is `running`. In Web, open Maple for private memory or Host Route Lab for the continuing discussion. Under Team settings, inspect **Task history** and select the authorized shared area under **Memory**.
 
 ### Data and access
 
@@ -74,7 +83,7 @@ The MCP tools expose listing, BM25 search, single-note reads, graph summaries an
 
 ## Server rollout
 
-The local setup runs with an empty sync server field. Workers use the coordinator's scoped plugin reader without a model turn. A configured server changes the worker route to direct Streamable HTTP MCP. The coordinator retains the sole publishing identity.
+The isolated coordinator publishes to the remote Linux receiver over HTTPS. A worker can leave its own sync server field blank. Each assignment carries its authorized HTTPS endpoint and short-lived grant. During an outage the coordinator's scoped reader handles requests without a model turn. The coordinator retains the sole publishing identity.
 
 The receiver accepts authenticated publication and coordinator-only inventory/export on `/sync`, authenticated read-only tools on `/mcp` and a process readiness probe on `/healthz`. It binds to IPv4 loopback. Each scope has an ordered sequence number, grant generation, SQLite transaction receipts, deletion hashes and a current set of records. A reset transfers the complete scope. The request limit is 64 MiB, including JSON overhead. Check the size of a full scope before rollout. Reads filter expired and archived records at request time. Search, graph, lint and detail calls build a private temporary OKF projection for the requested scope. Listing serves the active records directly. Size and latency therefore depend on the largest authorized scope.
 
@@ -94,6 +103,25 @@ systemctl restart paseo-kc
 systemctl stop paseo-kc
 systemctl start paseo-kc
 ```
+
+### Installed Linux receiver and certificate
+
+The deployed host runs the pinned KC source archive with Python 3.12.16 and MCP 1.30.0 in `/opt/paseo-kc/venv`. The service user owns the private SQLite directory at `/var/lib/paseo-kc`. Root manages the mode-0600 environment file at `/etc/paseo-kc/replica.env`. The receiver listens on `127.0.0.1:8091`. The existing host-network OpenResty container terminates TLS through a dedicated `paseo-kc.conf` virtual host. On this installation use the container's configuration test and reload commands in place of the generic nginx commands above.
+
+The short-lived IP certificate uses Certbot's HTTP-01 webroot. Keep TCP 80 reachable for challenges and TCP 443 reachable for clients in both the cloud security group and host firewall. Preserve the IP site's challenge webroot when updating the website. IP clients can omit SNI, so the default TLS listener must present the IP certificate. Verify ordinary HTTP sites and a public HTTPS request after proxy changes.
+
+```sh
+systemctl is-active paseo-kc paseo-kc-renew.timer
+systemctl list-timers paseo-kc-renew.timer
+systemctl start paseo-kc-renew.service
+systemctl show -p Result -p ExecMainStatus paseo-kc-renew.service
+openssl x509 -in /etc/letsencrypt/live/paseo-kc-ip/fullchain.pem -noout -dates -issuer
+docker exec "$(docker ps --filter name=^/1Panel-openresty- --format '{{.Names}}')" nginx -t
+```
+
+The persistent timer checks every six hours with up to twenty minutes of jitter. Certbot uses the saved `shortlived` profile. After a successful check, `/opt/paseo-kc/deploy-certificate` compares the certificate and key, stages a changed pair in a private mounted directory, swaps the active link, tests OpenResty and reloads it. A failed configuration test restores the previous link. After renewal, compare the served certificate with the active lineage and confirm the public readiness endpoint. If renewal fails, inspect the timer, the service result and the HTTP-01 webroot, then rerun the service. Keep certificate material outside the public webroot.
+
+### Disposable Windows receiver
 
 For a disposable Windows rehearsal with a selected free port, provide the same two temporary environment variables to the test coordinator and receiver through a protected launcher. Stop with Ctrl+C and rerun with the same data directory to exercise persistence. The automated rehearsal below allocates its own credentials, local port and separate temporary directories.
 
@@ -173,7 +201,7 @@ Pause writes and isolate the affected readers. Before cutover, the original writ
 node --experimental-strip-types deploy/kc/migrate.mjs rollback $kcPlan
 ```
 
-Verify the post-switch note, resolve each changed record, and compare counts and grants. If using a replica, run `publish` and `checkpoint` again and verify the recovered worker view. Reconcile any retained deltas into the selected recovery system before enabling that writer. Returning to legacy production storage requires owner acceptance and a reviewed transfer of compatible post-switch changes. Retain exceptions separately for review. Production migration, remote rollout and retirement of existing hooks are separate operator actions.
+Verify the post-switch note, resolve each changed record, and compare counts and grants. If using a replica, run `publish` and `checkpoint` again and verify the recovered worker view. Reconcile any retained deltas into the selected recovery system before enabling that writer. Returning to legacy production storage requires owner acceptance and a reviewed transfer of compatible post-switch changes. Retain exceptions separately for review. Production migration and retirement of existing hooks require owner acceptance.
 
 ## Verification and upgrades
 
@@ -183,6 +211,6 @@ Run the isolated protocol and migration suite from the development checkout. The
 & $kcConda run --no-capture-output -n paseo-kc node --experimental-strip-types --disable-warning=ExperimentalWarning tests/kc-replica.mjs
 ```
 
-The eleven integration tests cover Chinese search and graph data across restarts, scoped HTTP replication, migration and rollback, proxy routing, concurrent direct reads, missing or redirected vaults, timeouts and throttling, lost acknowledgements, one-shot dispatch grants, isolated extraction and Skill bindings. The Linux installer passed a shell syntax check. Validate the systemd and TLS templates on the selected server during deployment.
+The eleven integration tests cover Chinese search and graph data across restarts, scoped HTTP replication, migration and rollback, proxy routing, concurrent direct reads, missing or redirected vaults, timeouts and throttling, lost acknowledgements, one-shot dispatch grants, isolated extraction and Skill bindings. The generic installer passed a shell syntax check. The live host used an isolated Python distribution, an archive from the verified commit, the repository systemd unit and a site-specific OpenResty configuration.
 
 For routine maintenance, review failed publications, pending age, grant changes and disk capacity. Before upgrading, stage the proposed upstream revision and dependency pins in a separate environment, run the integration suite, verify all five tool schemas and compare active and archived records in a disposable vault. Change the configured executable and script only after the checks pass. Retain the previous compatible runtime until the upgraded reader and publisher have completed a successful cycle.
