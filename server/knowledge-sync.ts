@@ -213,7 +213,9 @@ const replicaResult = z.object({
 async function remoteRead(grant: ReadGrant) {
   if (!grant.token) throw Error("KC_DENIED");
   const url = endpoint(grant.server) + "/mcp";
-  const timeout = AbortSignal.timeout(2500);
+  // The shared deadline covers CONNECT, TLS and the full MCP handshake.
+  const deadline = proxyUrlForHttp(url) ? 8000 : 2500;
+  const timeout = AbortSignal.timeout(deadline);
   let failure: Error | undefined;
   const transport = new StreamableHTTPClientTransport(new URL(url), {
     requestInit: { headers: { Authorization: "Bearer " + grant.token }, redirect: "error" },
@@ -229,7 +231,7 @@ async function remoteRead(grant: ReadGrant) {
     },
   });
   const client = new Client({ name: "Paseo Bots", version: "1.0.0" });
-  const options = { signal: timeout, timeout: 2600 };
+  const options = { signal: timeout, timeout: deadline + 100 };
   try {
     await client.connect(transport, options);
     const { tools } = await client.listTools(undefined, options);

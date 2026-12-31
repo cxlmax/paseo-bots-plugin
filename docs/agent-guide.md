@@ -153,6 +153,8 @@ On two isolated hosts with a one-way connection, create Artist on the destinatio
 
 ## 04 Memory and scope
 
+Verify one cold search and a separate detail read on each worker after an idle interval. The direct MCP deadline is 2.5 seconds and the proxied deadline is 8 seconds for the complete handshake. A slow startup can show a retry hint while on-demand reads remain available. Check the slow CONNECT integration case alongside denial and outage tests.
+
 For a desktop coordinator, provision a private Windows user-bound identity under the plugin data directory as described in the operations guide. Restart the plugin and check sync without shell credentials. Verify that a different server or vault fails authentication. A project directory can label the explicit grants of an unbound primary Bot. Ask it to select the named project before calling the memory tools with `scope`. A project-bound Bot and a worker still require the exact project. Verify that worker prompts omit the coordinator's project directory and personal entries.
 
 Use `deploy/kc/curate.mjs preview` to inspect provenance and produce a protected review file. Use the coordinator's offline maintenance window for apply, resume or rollback. Review changed or uncertain notes, including expired settings, before relying on them. To verify a batch, compare IDs, original evidence and citations, retry the batch, and restore the same batch in a copy after a separate edit. Run `node --experimental-strip-types --test tests/knowledge-curation.test.mjs` and the KC integration suite. Keep generated reports outside the checkout.

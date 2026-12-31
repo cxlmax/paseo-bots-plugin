@@ -5,7 +5,7 @@ import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, mkdir, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
-import { createServer } from "node:net";
+import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -398,6 +398,42 @@ test("administrative export uses its HTTP proxy and bypasses loopback only with 
   assert.equal((await syncExport(base, scope)).seq, 0);
   assert.deepEqual((await workerReader()(signGrant(base, scope, "test", 0, 1), async () => assert.fail("unexpected fallback"))).entries, []);
   assert.equal(attempts, 2);
+});
+
+test("a slow CONNECT tunnel can complete the authenticated worker handshake", async t => {
+  const { base, start } = await replica(t, await disposable(t));
+  await start();
+  setEnv(t, "KC_SYNC_SECRET", syncSecret);
+  setEnv(t, "KC_GRANT_SECRET", grantSecret);
+  const proxy = createHttpServer();
+  const tunnels = new Set();
+  let connections = 0;
+  proxy.on("connect", async (request, client, head) => {
+    if (request.url !== new URL(base).host) return client.destroy();
+    tunnels.add(client);
+    if (++connections === 1) await delay(2750);
+    if (client.destroyed) return;
+    const upstream = connect(Number(new URL(base).port), "127.0.0.1", () => {
+      client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      if (head.length) upstream.write(head);
+      client.pipe(upstream).pipe(client);
+    });
+    upstream.on("error", () => client.destroy());
+    client.on("error", () => upstream.destroy());
+    client.on("close", () => { upstream.destroy(); tunnels.delete(client); });
+  });
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  t.after(() => {
+    for (const client of tunnels) client.destroy();
+    proxy.close();
+  });
+  setEnv(t, "http_proxy", "http://127.0.0.1:" + proxy.address().port);
+  setEnv(t, "no_proxy", "test.invalid");
+  const token = signGrant(base, scope, "worker", 0, 1);
+  const result = await workerReader()(token, async () => assert.fail("unexpected fallback"));
+  assert.equal(result.route, "server");
+  assert(connections > 0);
 });
 
 test("a coordinator, two grants and an independent reader enforce approval, freshness and private boundaries", async t => {
