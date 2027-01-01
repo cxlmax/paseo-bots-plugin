@@ -44,6 +44,8 @@ A provider can retain excerpts from earlier assignments. Check the current proje
 
 ## Losing validation across the MCP transport
 
+A globally installed stdio tool can inherit a fixed directory unrelated to the active project. Use the client's actual canonical working directory and a unique owner-controlled binding. Recheck the directory and Bot permissions inside the daemon. Verify that unknown and duplicate directories return an empty catalog and cannot call tools by name in `tests/project-client.test.mjs`. Exercise live revocation in `tests/kc-replica.mjs`.
+
 Budget for the entire proxied MCP exchange, including tunnel setup, TLS and tool discovery. A reachable server can exceed a direct loopback deadline on a distant worker. Keep the prompt deadline independent. A proxy failure must surface as a proxy error. Exercise the delayed CONNECT tunnel, rejected proxy, exclusion and actual outage cases in `tests/kc-replica.mjs`.
 
 A JavaScript Unicode regular expression serialized into an input schema can lose its flags. Validate the project key and memory scope on the server and exercise the actual tool transport with both `knowledge:smoke` and `project:巡查`. Use the HTTP client and proxy dispatcher from the same bundled dependency. Mixing the Node runtime fetch with a dispatcher from another Undici release can make a reachable server appear offline. Verify authenticated reads and publication, a rejecting proxy, loopback exclusions, timeouts and denials using `tests/kc-replica.mjs` inside the KC environment.

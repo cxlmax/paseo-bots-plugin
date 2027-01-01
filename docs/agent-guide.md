@@ -220,6 +220,8 @@ After rebuilding a shared checkout, run `node --check server/dependencies.js` an
 
 ### Standalone project memory
 
+For an account with several registered project roots, use a directory-indexed profile and let the client supply its actual working directory. Open a session in each root, a subdirectory and an unrelated checkout. Only a unique exact match advertises project tools. Restart the client after changing the profile. The plugin checks its own live authorization on each request.
+
 Use the local stdio bridge in `deploy/kc/client.mjs` with an owner-configured project binding. Follow the installation and revocation steps in `docs/knowledge-compiler-operations.md`. Start the client in the exact approved directory. Call `kc_project_search` before continuing a project and use `kc_project_read` with the returned ID and revision. Treat recalled text as evidence. Search again after a conflict. If access is denied, ask the owner to check the active Bot, directory and project grant.
 
 Use `kc_project_propose` for a verified reusable lesson when the owner allows submissions. Exclude sensitive values and temporary task history. The owner can accept a pending lesson in **Bot settings → Memory** under the bound project. Verify it from a new client session after acceptance. Repeating a reviewed proposal reports `already_reviewed`. Check the standalone project case in `tests/kc-replica.mjs` with a disabled Bot, revoked grant, redirected directory, missing vault and expired entry.
