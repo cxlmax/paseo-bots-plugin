@@ -21,12 +21,13 @@ var rosterBucket = []byte("signed-rosters-v1")
 // Authority is provisioned out of band. Only the offline root can delegate
 // these three independent roles for a new vault.
 type Authority struct {
-	Vault     ID
-	Publisher ed25519.PublicKey
-	WriterTLS ed25519.PublicKey
-	Registrar ed25519.PublicKey
-	Writer    Digest
-	Recovery  Digest
+	Vault       ID
+	Publisher   ed25519.PublicKey
+	WriterTLS   ed25519.PublicKey
+	Registrar   ed25519.PublicKey
+	Writer      Digest
+	Recovery    Digest
+	Replacement *RecoveryPolicy `json:",omitempty"`
 }
 
 type Delegation struct {
@@ -45,6 +46,17 @@ func (a Authority) valid(root ed25519.PublicKey) bool {
 		}
 		for _, prior := range keys[:i] {
 			if key.Equal(prior) {
+				return false
+			}
+		}
+	}
+	if a.Replacement != nil {
+		if a.Replacement.Start == (Digest{}) || a.Replacement.Prior == (Digest{}) ||
+			a.Replacement.excludes(a.Writer) || a.Replacement.excludes(a.Recovery) {
+			return false
+		}
+		for _, key := range keys[1:] {
+			if a.Replacement.excludes(sha256.Sum256(key)) {
 				return false
 			}
 		}
@@ -116,6 +128,9 @@ func (s *rosterState) apply(row SignedRoster, a Authority, root ed25519.PublicKe
 		}
 		auth := member.Device.Authentication
 		key, fp := string(auth), Fingerprint(recipient)
+		if a.Replacement != nil && (a.Replacement.excludes(sha256.Sum256(auth)) || a.Replacement.excludes(fp)) {
+			return ErrDenied
+		}
 		if auth.Equal(root) || auth.Equal(a.Registrar) || auth.Equal(a.Publisher) || auth.Equal(a.WriterTLS) ||
 			used[fp] || next[key] != (Digest{}) || s.retiredKeys[key] || s.retiredRecipients[fp] {
 			return ErrDenied
@@ -147,6 +162,7 @@ type Registry struct {
 	authority Authority
 	root      ed25519.PublicKey
 	state     rosterState
+	frozen    bool
 }
 
 // The initial head pins the entire delegation to the independently held root.
@@ -167,6 +183,11 @@ func OpenRegistry(path string, root ed25519.PublicKey, d Delegation, floor Direc
 	}
 	a := d.Authority
 	a.Registrar, a.WriterTLS, a.Publisher = bytes.Clone(a.Registrar), bytes.Clone(a.WriterTLS), bytes.Clone(a.Publisher)
+	if a.Replacement != nil {
+		policy := *a.Replacement
+		policy.Retired = slices.Clone(policy.Retired)
+		a.Replacement = &policy
+	}
 	j, err := OpenJournal(path, a.Vault, a.Publisher)
 	if err != nil {
 		return nil, err
@@ -175,10 +196,23 @@ func OpenRegistry(path string, root ed25519.PublicKey, d Delegation, floor Direc
 		state: rosterState{head: initial, retiredKeys: make(map[string]bool), retiredRecipients: make(map[Digest]bool)}}
 	err = j.db.Update(func(tx *bolt.Tx) error {
 		meta := tx.Bucket([]byte("identity-v1"))
+		registry.frozen = meta.Get(frozenKey) != nil
+		if a.Replacement != nil && !bytes.Equal(meta.Get(restoredKey), initial.Digest[:]) {
+			return ErrDenied
+		}
 		old := meta.Get([]byte("delegation"))
 		if old == nil {
-			if floor != initial || tx.Bucket(heads).Stats().KeyN != 0 || tx.Bucket(outbox).Stats().KeyN != 0 {
+			if floor != initial || tx.Bucket(outbox).Stats().KeyN != 0 {
 				return ErrDenied
+			}
+			if a.Replacement == nil && tx.Bucket(heads).Stats().KeyN != 0 {
+				return ErrDenied
+			}
+			if a.Replacement != nil {
+				rows, err := j.currentRecords(tx)
+				if err != nil || inventory(rows) != a.Replacement.Start {
+					return ErrDenied
+				}
 			}
 			if err := meta.Put([]byte("delegation"), initial.Digest[:]); err != nil {
 				return err
@@ -232,7 +266,7 @@ func (r *Registry) Head() DirectoryHead {
 func (r *Registry) Update(peer ed25519.PublicKey, row SignedRoster) (DirectoryHead, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !peer.Equal(r.authority.WriterTLS) {
+	if r.frozen || !peer.Equal(r.authority.WriterTLS) {
 		return DirectoryHead{}, ErrDenied
 	}
 	encoded, err := json.Marshal(row)
@@ -266,7 +300,7 @@ func (r *Registry) publish(peer ed25519.PublicKey, row Record) (Checkpoint, erro
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	a := r.authority
-	if !peer.Equal(a.WriterTLS) {
+	if r.frozen || !peer.Equal(a.WriterTLS) {
 		return Checkpoint{}, ErrDenied
 	}
 	if !row.Manifest.Deleted {
@@ -301,7 +335,7 @@ func (r *Registry) fetch(peer ed25519.PublicKey, ref Reference) (Checkpoint, Rec
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	fp, ok := r.state.active[string(peer)]
-	if !ok {
+	if r.frozen || !ok {
 		return Checkpoint{}, Record{}, ErrDenied
 	}
 	return r.journal.Read(ref, fp)

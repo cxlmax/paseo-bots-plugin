@@ -7,6 +7,8 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -27,6 +29,15 @@ const publishPath = "/v1/publish"
 const currentPath = "/v1/current"
 const rosterPath = "/v1/roster"
 const maxWire = 2 * maxEnvelope
+
+// Only an authenticated HTTP response can attest to an access refusal.
+// Transport errors can include the proxy URL or response text. Never surface them.
+var (
+	ErrRelayDenied    = fmt.Errorf("relay refused access: %w", ErrDenied)
+	ErrRelayTransport = errors.New("credential relay connection failed")
+	ErrRelayProxy     = errors.New("credential relay proxy connection failed")
+	ErrRelayProtocol  = errors.New("invalid credential relay response")
+)
 
 func decodeMessage(body io.Reader, value any) error {
 	data, err := io.ReadAll(io.LimitReader(body, maxWire+1))
@@ -144,15 +155,28 @@ func (c *Client) post(ctx context.Context, path string, input, output any) error
 		return ErrDenied
 	}
 	req.Header.Set("Content-Type", "application/json")
+	route, err := proxy(req)
+	if err != nil {
+		return ErrRelayProxy
+	}
 	response, err := c.http.Do(req)
 	if err != nil {
-		return ErrDenied
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if route != nil {
+			return ErrRelayProxy
+		}
+		return ErrRelayTransport
 	}
 	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return ErrDenied
+	if response.StatusCode == http.StatusForbidden {
+		return ErrRelayDenied
 	}
-	return decodeMessage(response.Body, output)
+	if response.StatusCode != http.StatusOK || decodeMessage(response.Body, output) != nil {
+		return ErrRelayProtocol
+	}
+	return nil
 }
 
 func (c *Client) Publish(ctx context.Context, row Record) (Checkpoint, error) {
@@ -163,8 +187,11 @@ func (c *Client) Publish(ctx context.Context, row Record) (Checkpoint, error) {
 
 func (c *Client) UpdateRoster(ctx context.Context, row SignedRoster) (DirectoryHead, error) {
 	var head DirectoryHead
-	if err := c.post(ctx, rosterPath, row, &head); err != nil || head != row.Head() {
-		return DirectoryHead{}, ErrDenied
+	if err := c.post(ctx, rosterPath, row, &head); err != nil {
+		return DirectoryHead{}, err
+	}
+	if head != row.Head() {
+		return DirectoryHead{}, ErrRelayProtocol
 	}
 	return head, nil
 }
@@ -174,8 +201,11 @@ func (c *Client) UpdateRoster(ctx context.Context, row SignedRoster) (DirectoryH
 func (c *Client) Fetch(ctx context.Context, ref Reference) (Checkpoint, Record, error) {
 	var item publication
 	err := c.post(ctx, currentPath, ref, &item)
-	if err != nil || item.Head.Reference != ref || item.Record.Manifest.Reference != ref {
-		return Checkpoint{}, Record{}, ErrDenied
+	if err != nil {
+		return Checkpoint{}, Record{}, err
+	}
+	if item.Head.Reference != ref || item.Record.Manifest.Reference != ref {
+		return Checkpoint{}, Record{}, ErrRelayProtocol
 	}
 	return item.Head, item.Record, nil
 }

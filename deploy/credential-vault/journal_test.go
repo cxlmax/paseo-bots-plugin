@@ -10,8 +10,10 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"filippo.io/age"
 	"math/big"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -114,7 +116,9 @@ func TestAuthenticatedRelay(t *testing.T) {
 	}
 	revoked.Store(true)
 	_, _, err = first.Fetch(ctx, ref)
-	requireDenied(t, err)
+	if !errors.Is(err, ErrRelayDenied) || !errors.Is(err, ErrDenied) {
+		t.Fatal("missing authenticated refusal")
+	}
 	update, err := Seal(head, priv, a.Recipient(), r.Recipient(), []*age.HybridRecipient{c.Recipient()}, value)
 	requireOK(t, err)
 	next, err := local.Commit(update)
@@ -139,7 +143,9 @@ func TestAuthenticatedRelay(t *testing.T) {
 	requireDenied(t, err)
 	server.Close()
 	_, _, err = second.Fetch(ctx, ref)
-	requireDenied(t, err)
+	if !errors.Is(err, ErrRelayTransport) || errors.Is(err, ErrRelayDenied) {
+		t.Fatal("unavailable relay counted as a revocation")
+	}
 	requireOK(t, remote.Close())
 	remote = open(relayPath)
 	_, err = remote.Publish(update)
@@ -152,6 +158,35 @@ func TestAuthenticatedRelay(t *testing.T) {
 				t.Fatal("leak in encrypted journal")
 			}
 		}
+	}
+}
+
+func TestRelayRejectingProxy(t *testing.T) {
+	for _, key := range []string{"HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "all_proxy", "no_proxy"} {
+		t.Setenv(key, "")
+	}
+	var connects atomic.Int32
+	proxyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodConnect {
+			connects.Add(1)
+		}
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer proxyServer.Close()
+	t.Setenv("ALL_PROXY", proxyServer.URL)
+	client, err := Connect("https://relay.invalid", &tls.Config{RootCAs: x509.NewCertPool(), Certificates: []tls.Certificate{{}}})
+	requireOK(t, err)
+	_, _, err = client.Fetch(context.Background(), start().Reference)
+	if !errors.Is(err, ErrRelayProxy) || connects.Load() != 1 {
+		t.Fatal("proxy rejection misclassified")
+	}
+	t.Setenv("NO_PROXY", "relay.invalid")
+	req, err := http.NewRequest("POST", client.origin+currentPath, nil)
+	requireOK(t, err)
+	selected, err := client.http.Transport.(*http.Transport).Proxy(req)
+	requireOK(t, err)
+	if selected != nil {
+		t.Fatal("missing explicit exclusion")
 	}
 }
 

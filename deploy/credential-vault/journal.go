@@ -141,7 +141,7 @@ func (j *Journal) store(row Record, enqueue bool) (Checkpoint, error) {
 
 func (j *Journal) storeIn(tx *bolt.Tx, row Record, enqueue bool) (Checkpoint, error) {
 	ref := row.Manifest.Reference
-	if ref.Vault != j.vault {
+	if ref.Vault != j.vault || tx.Bucket([]byte("identity-v1")).Get(frozenKey) != nil {
 		return Checkpoint{}, ErrDenied
 	}
 	bucket := tx.Bucket(heads)

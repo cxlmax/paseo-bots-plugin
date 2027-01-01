@@ -34,7 +34,8 @@ func TestPersistentRoster(t *testing.T) {
 	keyB, authB := signingKeys(t)
 	keyC, authC := signingKeys(t)
 	a, b, c, recovery := device(t), device(t), device(t), device(t)
-	authority := Authority{ref.Vault, publisher, manager, registrar, Fingerprint(a.Recipient()), Fingerprint(recovery.Recipient())}
+	authority := Authority{Vault: ref.Vault, Publisher: publisher, WriterTLS: manager, Registrar: registrar,
+		Writer: Fingerprint(a.Recipient()), Recovery: Fingerprint(recovery.Recipient())}
 	delegation, err := Delegate(authority, offline)
 	requireOK(t, err)
 	initial, err := delegation.Initial(root)

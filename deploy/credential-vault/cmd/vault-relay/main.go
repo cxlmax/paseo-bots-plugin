@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/tls"
@@ -30,19 +29,57 @@ type config struct {
 	Floor      vault.DirectoryHead
 }
 
+func readJSON(path string, size int64, target any) error {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > size {
+		return vault.ErrDenied
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	dec := json.NewDecoder(io.LimitReader(f, size+1))
+	dec.DisallowUnknownFields()
+	if dec.Decode(target) != nil || dec.Decode(&struct{}{}) != io.EOF {
+		return vault.ErrDenied
+	}
+	return nil
+}
+
+func freeze(registry *vault.Registry, dir string) error {
+	var point vault.RecoveryPoint
+	if err := readJSON(filepath.Join(dir, "recovery-point.json"), 4096, &point); err != nil {
+		return err
+	}
+	path := filepath.Join(dir, "backup.json")
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	backup, err := registry.FreezeForRecovery(point)
+	if err == nil {
+		err = json.NewEncoder(file).Encode(backup)
+	}
+	if err == nil {
+		err = file.Sync()
+	}
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		os.Remove(path)
+	}
+	return err
+}
+
 func run(ctx context.Context, args []string) error {
-	if len(args) != 3 || (args[0] != "init" && args[0] != "serve") || !filepath.IsAbs(args[1]) || !filepath.IsAbs(args[2]) {
+	if len(args) != 3 || !filepath.IsAbs(args[1]) || !filepath.IsAbs(args[2]) {
 		return vault.ErrDenied
 	}
 	dir, db := args[1], args[2]
-	raw, err := os.ReadFile(filepath.Join(dir, "relay.json"))
-	if err != nil || len(raw) > 64<<10 {
-		return vault.ErrDenied
-	}
 	var cfg config
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if dec.Decode(&cfg) != nil || dec.Decode(&struct{}{}) != io.EOF {
+	if err := readJSON(filepath.Join(dir, "relay.json"), 4<<20, &cfg); err != nil {
 		return vault.ErrDenied
 	}
 	address, err := netip.ParseAddrPort(cfg.Listen)
@@ -57,8 +94,9 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return vault.ErrDenied
 	}
-	if args[0] == "init" {
-		if anchor != cfg.Floor {
+	switch args[0] {
+	case "init":
+		if anchor != cfg.Floor || cfg.Delegation.Authority.Replacement != nil {
 			return vault.ErrDenied
 		}
 		file, err := os.OpenFile(db, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
@@ -68,18 +106,40 @@ func run(ctx context.Context, args []string) error {
 		if err := file.Close(); err != nil {
 			return err
 		}
-	} else {
+	case "restore":
+		if anchor != cfg.Floor || cfg.Delegation.Authority.Replacement == nil {
+			return vault.ErrDenied
+		}
+		var replacement vault.Replacement
+		if err := readJSON(filepath.Join(dir, "replacement.json"), 128<<20, &replacement); err != nil {
+			return err
+		}
+		if info, err := os.Lstat(db); !os.IsNotExist(err) && (err != nil || !info.Mode().IsRegular()) {
+			return vault.ErrDenied
+		}
+		if err := replacement.Install(db, root, anchor); err != nil {
+			return err
+		}
+	case "serve", "freeze":
 		info, err := os.Lstat(db)
 		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
 			return vault.ErrDenied
 		}
+	default:
+		return vault.ErrDenied
 	}
 	registry, err := vault.OpenRegistry(db, root, cfg.Delegation, cfg.Floor)
 	if err != nil {
 		return err
 	}
 	defer registry.Close()
-	if args[0] == "init" {
+	if args[0] == "freeze" {
+		return freeze(registry, dir)
+	}
+	if registry.Frozen() {
+		return vault.ErrDenied
+	}
+	if args[0] != "serve" {
 		return nil
 	}
 	ca, err := os.ReadFile(filepath.Join(dir, "client-ca.pem"))
