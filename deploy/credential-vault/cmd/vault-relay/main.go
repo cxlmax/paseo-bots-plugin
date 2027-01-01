@@ -95,6 +95,16 @@ func run(ctx context.Context, args []string) error {
 		return vault.ErrDenied
 	}
 	switch args[0] {
+	case "audit":
+		var point vault.RecoveryPoint
+		if err := readJSON(filepath.Join(dir, "audit-point.json"), 4096, &point); err != nil || point.Directory != cfg.Floor {
+			return vault.ErrDenied
+		}
+		report, err := vault.AuditRelay(db, root, cfg.Delegation, point)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(report)
 	case "init":
 		if anchor != cfg.Floor || cfg.Delegation.Authority.Replacement != nil {
 			return vault.ErrDenied

@@ -1,6 +1,7 @@
 package credentialvault
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"os"
@@ -157,6 +158,46 @@ func TestPersistentRoster(t *testing.T) {
 	requireDenied(t, err)
 	requireOK(t, relay.Close())
 	relay = nil
+	point := RecoveryPoint{Directory: h2, Inventory: inventory([]Record{replacement})}
+	audit, err := AuditRelay(file, root, delegation, point)
+	requireOK(t, err)
+	if audit.HighestRevision != newHead.Revision || audit.HighestGeneration != newHead.Generation ||
+		audit.Frozen || audit.Live != 1 || audit.Deleted != 0 || audit.Devices != 1 {
+		t.Fatal("incorrect receiver audit")
+	}
+	original, err := os.ReadFile(file)
+	requireOK(t, err)
+	for name, mutate := range map[string]func(*bolt.Tx) error{
+		"extra-bucket": func(tx *bolt.Tx) error {
+			_, err := tx.CreateBucket([]byte("worker"))
+			return err
+		},
+		"unexpected-metadata": func(tx *bolt.Tx) error {
+			return tx.Bucket([]byte("identity-v1")).Put([]byte("label"), []byte("unexpected"))
+		},
+		"outbox": func(tx *bolt.Tx) error {
+			return tx.Bucket(outbox).Put([]byte("writer"), []byte("unexpected"))
+		},
+		"extra-property": func(tx *bolt.Tx) error {
+			b := tx.Bucket(heads)
+			k, v := b.Cursor().First()
+			return b.Put(k, bytes.Replace(v, []byte("{"), []byte(`{"label":"unexpected",`), 1))
+		},
+		"duplicate-property": func(tx *bolt.Tx) error {
+			b := tx.Bucket(rosterBucket)
+			k, v := b.Cursor().First()
+			return b.Put(k, bytes.Replace(v, []byte("{"), []byte(`{"Signature":null,`), 1))
+		},
+	} {
+		copyPath := filepath.Join(dir, name+".db")
+		requireOK(t, os.WriteFile(copyPath, original, 0600))
+		copyDB, err := bolt.Open(copyPath, 0600, nil)
+		requireOK(t, err)
+		requireOK(t, copyDB.Update(mutate))
+		requireOK(t, copyDB.Close())
+		_, err = AuditRelay(copyPath, root, delegation, point)
+		requireDenied(t, err)
+	}
 	snapshot := filepath.Join(dir, "stale.db")
 	requireOK(t, os.WriteFile(snapshot, old, 0600))
 	_, err = OpenRegistry(snapshot, root, delegation, h2)

@@ -76,6 +76,13 @@ func TestLostWriterRecovery(t *testing.T) {
 	backup, err := source.FreezeForRecovery(trusted)
 	requireOK(t, err)
 	requireOK(t, source.Close())
+	audit, err := AuditRelay(path, root, original, trusted)
+	requireOK(t, err)
+	if !audit.Frozen || audit.Live != 1 || audit.Deleted != 1 || audit.Directory != h2.Version || audit.Devices != 1 {
+		t.Fatal("incorrect frozen inventory")
+	}
+	_, err = AuditRelay(path, root, original, stale)
+	requireDenied(t, err)
 	source, err = OpenRegistry(path, root, original, h2)
 	requireOK(t, err)
 	_, _, err = source.fetch(oldReader, ref.Reference)

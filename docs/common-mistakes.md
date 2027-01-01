@@ -8,6 +8,10 @@ A target ID can outlive the URL, SSH host key or database certificate stored und
 
 An unavailable receiver and a denied reader both stop an operation. A failed request alone cannot prove that the service revoked access. Record a refusal only after an authenticated response from the intended service. Classify connection failures, proxy failures and malformed replies independently and discard raw errors. In `deploy/credential-vault`, run `go test -run 'TestAuthenticatedRelay|TestRelayRejectingProxy'`. Check a rejected reader, a disconnected receiver and a proxy that returns 403 before TLS reaches the destination.
 
+## Inferring the stored schema from a marker scan
+
+A clean marker scan can miss an unexpected bucket, extra property or duplicate JSON key. Compare the stored representation against the exact writer schema and verify it against an independently retained inventory. Apply this check to frozen and replacement databases before accepting a handoff. Run `TestPersistentRoster` and `TestLostWriterRecovery` in `deploy/credential-vault` with unexpected metadata, queued events, duplicate keys and a stale inventory.
+
 ## Losing a publication receipt across a permission change
 
 A writer can lose a successful acknowledgment just before it revokes a reader. Rejecting every retry that names the retired key can block the subsequent re-encryption. Compare the signature and exact committed head before acknowledging that retry. Keep the retired reader blocked throughout and reject any new publication for its keys. Apply the same check when recovering a queue after a restart. Run `go test -run TestPersistentRoster` in `deploy/credential-vault` and verify the old receipt, revoked read, rejected new write and replacement publication.
