@@ -1134,6 +1134,26 @@ export function installTeams(server: PluginServerContext, deps: Dependencies) {
     return { botId, teamId: team.id, threadId: d.main, hostId: binding?.hostId ?? "", projectId: bot.projectId || undefined,
       memoryScopes: bot.memoryScopes, originHostId: undefined, grants: undefined };
   }
+  async function credentialAssignment(agentId: string, cwd: string, turnId: string, teamId: string) {
+    const discussion = locate(await read(), agentId);
+    if (discussion && (discussion.team !== teamId || discussion.turns[agentId] !== turnId ||
+        discussion.closed || discussion.paused || discussion.suspended || discussion.blocked === turnId)) return;
+    if (discussion?.main === agentId) return { botId: "team:" + teamId, taskId: turnId, assignmentId: turnId };
+    const member = await memberIdentity(agentId, cwd);
+    if (!member || member.teamId !== teamId) return;
+    if (member.originHostId) {
+      const active = await workers.credentialAssignment(agentId, member.deliveryId, turnId);
+      if (active) return { botId: member.botId, ...active };
+      return;
+    }
+    if (!discussion) return;
+    const deliveries = discussion.queue.filter(row => row.to === member.botId && row.state === "accepted" && !row.withdrawn);
+    if (deliveries.length !== 1) return;
+    const delivery = deliveries[0];
+    const task = discussion.tasks.find(item => item.id === delivery.taskId);
+    if (task?.state !== "working" || task.owner !== member.botId || (task.projectId && task.projectId !== member.projectId)) return;
+    return { botId: member.botId, taskId: task.id, assignmentId: delivery.id };
+  }
   async function queryCoordinator(agentId: string, cwd: string, query: unknown) {
     const member = valid(await memberIdentity(agentId, cwd));
     if (member.originHostId) return workers.query(agentId, cwd, query);
@@ -1169,5 +1189,5 @@ export function installTeams(server: PluginServerContext, deps: Dependencies) {
     if (team && cwd === await path(team.id)) return team.id;
   }
   const previews = async () => teamPreview.array().parse((await read()).teams);
-  return { created: kick, previews, memoryTeam, activeTeam, mainTeam, showDraft, tag, prepare, proposal, propose, before, after, event, archive, remove, member, memberIdentity, queryCoordinator, recover };
+  return { created: kick, previews, memoryTeam, activeTeam, mainTeam, showDraft, tag, prepare, proposal, propose, before, after, event, archive, remove, member, memberIdentity, credentialAssignment, queryCoordinator, recover };
 }

@@ -344,6 +344,12 @@ export function createDelegations(root: string, stopped: () => boolean) {
 
   return {
     identity,
+    async credentialAssignment(agent: AgentIdentity, turnId: string) {
+      const record = await identity(agent);
+      if (!record || stopped() || record.phase !== "running" || record.result !== undefined ||
+          record.turnId && record.turnId !== turnId || record.outcomes?.some(row => row.turnId === turnId)) return;
+      return { botId: record.botId, taskId: record.taskId, assignmentId: record.messageId };
+    },
     async memberIdentity(agent: AgentIdentity) {
       const record = await identity(agent);
       if (!record || record.result || stopped()) return;

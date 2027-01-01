@@ -347,6 +347,13 @@ export function installTeamWorkers(server: PluginServerContext, deps: WorkerDepe
   }));
   return {
     prepare, identity, query,
+    async credentialAssignment(id: string, deliveryId: string, turnId: string) {
+      const worker = await byAgent(id);
+      const run = worker && active(worker);
+      if (run?.state !== "accepted" || run.deliveryId !== deliveryId || run.turn !== turnId ||
+          run.posts.some(post => post.action !== "comment")) return;
+      return { taskId: run.taskId, assignmentId: run.deliveryId };
+    },
     before: (id: string, turn: string | null) => update(id, run => { run.turn = turn ?? randomUUID(); }),
     after: async (id: string, turn: string | null, outcome: PluginTurnOutcome) => update(id, run => {
       if (turn && turn !== run.turn) return;

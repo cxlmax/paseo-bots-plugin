@@ -296,7 +296,8 @@ export function Collection({ theme, id, data, locale, tab, details, hostId, onSu
         {entries.map((item, index) => {
           const { title, body, pinned, meta } = describe(item);
           return <CollectionRow key={item.id} {...{ theme, title, body, meta, pinned, index }}
-            strong={!item || !("archived" in item && item.archived)} editLabel={t("edit") + " · " + title}
+            strong={!item || !("archived" in item && item.archived)}
+            editLabel={t("eventId" in item && item.eventId?.startsWith("credential:") ? "vaultDetails" : "edit") + " · " + title}
             onEdit={() => edit(item)} />;
         })}
       </View> : <ModalState theme={theme} text={t("memNoMatches")} icon="Search" />}
@@ -360,6 +361,10 @@ function MemoryEditor({ theme, id, data, locale, item, onClose }: Props & { loca
   const [deleting, setDeleting] = useState(false);
   const { t, change, pending } = data;
   const { target, inset } = useUiMetrics();
+
+  if (item?.eventId?.startsWith("credential:")) return <ModalState theme={theme} icon="ShieldCheck" text={t("vaultReferenceHint")}>
+    <Button theme={theme} outline label={t("memory")} onPress={onClose} />
+  </ModalState>;
 
   async function save() {
     setAttempted(true);

@@ -11,6 +11,7 @@ import { useAssistantData, type AssistantData } from "./data";
 import { BotProfileFields, CapabilityTags, validCapabilities } from "./bot-profile-fields";
 import type { ColorValidation } from "./color-picker";
 import { McpSettings } from "./private-mcp";
+import { CredentialSettings } from "./credential-settings";
 import { suspendedMailEvent } from "./event-tasks";
 import { Collection } from "./collection";
 import { messages } from "./strings";
@@ -43,7 +44,7 @@ export function ConcurrencyField({ theme, value, onChange, team, disabled }: {
     value={String(value ?? (team ? "" : 1))} onChange={choice => onChange(choice ? Number(choice) : undefined)} />;
 }
 
-const tabs = ["role", "starters", "memory", "skills", "mcp", "tasks"] as const;
+const tabs = ["role", "starters", "memory", "credentials", "skills", "mcp", "tasks"] as const;
 type HostOptions = {
   hosts: readonly PluginHostSummary[];
   currentHostId: string;
@@ -79,7 +80,8 @@ export function AssistantSettings({ theme, id, live, onClose, onSuspend, hostId,
       <StarterSettings theme={theme} owner={"bot:" + id} hostId={hostId ?? hostOptions.currentHostId} initial={starterTab} close={onClose} />
     </View>}
     {tab === "starters" ? null : tab === "role" ? <ProfileEditor key={id ?? "new"} {...{ theme, data, onClose, hostId }} {...hostOptions} bot={details.data?.bot} />
-      : id && (tab === "mcp" ? <McpSettings key={`${hostId ?? "local"}:${id}`} {...{ theme, id, data, hostId }} hasChat={Boolean(details.data?.bot?.agentId)} />
+      : id && (tab === "credentials" ? <CredentialSettings key={`${hostId ?? "local"}:${id}`} {...{ theme, id, data, hostId }} />
+      : tab === "mcp" ? <McpSettings key={`${hostId ?? "local"}:${id}`} {...{ theme, id, data, hostId }} hasChat={Boolean(details.data?.bot?.agentId)} />
       : <Collection key={tab} {...{ theme, id, data, locale, tab, details, hostId, onSuspend }} />)}
   </View>;
 }

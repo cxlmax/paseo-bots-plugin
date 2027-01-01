@@ -42,6 +42,8 @@ import { BOT_HOST_METADATA_KEY, BOT_METADATA_KEY, assistantChanges, assistantRpc
   REVIEW_KIND, SCHEDULE_RESULT_KIND, scheduleAgentDefaults, reviewChanges, reviewRpc, skillAction, skillId, taskAction, type Bot, type ChangeTarget, type ReviewDraft, type ReviewRow, type ReviewScope, type Skill, type SkillManagementChange, type TaskChange, type TaskPermissions } from "./shared/bots";
 import { listAgentOptions, preferredAgentConfig, resolveAgentSelection, selectAgentConfig, validateTaskAgent } from "./server/agent-config";
 import { createKnowledge } from "./server/knowledge";
+import { credentialHost, credentialSettings, credentialTool } from "./server/credentials";
+import { credentialPanel, credentialsRpc } from "./shared/credentials";
 import { digest } from "./server/knowledge-vault";
 import { dispatchBinding, installDispatchMemory } from "./server/dispatch-memory";
 import { knowledgeRpc, type KnowledgeStatus } from "./shared/knowledge";
@@ -127,6 +129,7 @@ export default function contribute(server: PluginServerContext) {
   const hostCache = dataPath.then(createHostCache);
   const lifetime = new AbortController();
   const knowledge = Promise.all([dataPath, ready]).then(([path, store]) => createKnowledge(path, store, lifetime.signal));
+  const vault = credentialHost(server);
   const appleAppsProvider = createAppleAppsProvider(pluginDirectory);
   const minutes = createMinutesCli({
     replay: process.env.PASEO_BOTS_MINUTES_REPLAY_CLI,
@@ -248,6 +251,7 @@ export default function contribute(server: PluginServerContext) {
   type AgentIdentity = {
     id: string;
     cwd: string;
+    activeTurn?: { turnId: string } | null;
     workspaceId?: string | null;
     archivedAt?: string | null;
     background?: boolean;
@@ -1468,6 +1472,21 @@ export default function contribute(server: PluginServerContext) {
     await paseo.agents.ref(agentId).timeline.append({ type: "plugin", id, kind: MAIL_CARD_KIND, version: 1, data: { botId, id, kind } });
   }
 
+  server.handle(credentialsRpc, async (input, { paseo }) => {
+    try {
+      const control = credentialsRpc.input.parse(input);
+      if (control.hostId && control.hostId !== await currentSelfId(paseo)) {
+        return credentialPanel.parse(await forward(control.hostId, credentialsRpc.name, control));
+      }
+      const bot = await (await ready).get(control.id);
+      if (bot.archivedAt) return credentialPanel.parse({ state: "denied" });
+      const scopes = bot.memoryEnabled ? await (await knowledge).scopes(bot.id) : [];
+      return credentialSettings(vault, control, scopes, lifetime.signal);
+    } catch {
+      return credentialPanel.parse({ state: "failed" });
+    }
+  });
+
   server.handle(knowledgeRpc, async (input, { paseo }) => {
     if (input.hostId && input.hostId !== await currentSelfId(paseo)) {
       return await forward(input.hostId, knowledgeRpc.name, input) as KnowledgeStatus;
@@ -2050,8 +2069,54 @@ export default function contribute(server: PluginServerContext) {
     }),
   });
 
+  async function credentialTask(agent: AgentIdentity, paseo: Paseo, turnId: string) {
+    const team = agent.metadata?.[TEAM];
+    if (typeof team === "string") {
+      if (!agent.background && (!agent.workspaceId || await teams.mainTeam(agent.id, agent.cwd, agent.workspaceId) !== team)) return;
+      return teams.credentialAssignment(agent.id, agent.cwd, turnId, team);
+    }
+    const run = runners.get(agent.id);
+    if (run || agent.labels?.["paseo.schedule-run"] || agent.labels?.["paseo.schedule-id"]) {
+      if (!run || agent.labels?.["paseo.schedule-run"] !== run.runId || agent.labels?.["paseo.schedule-id"] !== run.scheduleId) return;
+      const { sourceBot } = await delegationCaller(agent, paseo, true);
+      if (sourceBot?.id === run.botId) return { botId: run.botId, taskId: run.scheduleId, assignmentId: run.runId };
+      return;
+    }
+    if (agent.metadata?.[EVENT_RUN_KEY] !== undefined) {
+      const event = await eventRunFor(agent);
+      const taskId = event?.taskId ?? event?.dispatch?.memory?.threadId;
+      const store = await ready;
+      if (!event || !taskId || event.phase !== "running" || event.result || event.permission || event.turnId && event.turnId !== turnId ||
+          agent.cwd !== store.workspace(event.botId) || (await store.get(event.botId)).archivedAt) return;
+      return { botId: event.botId, taskId, assignmentId: event.id };
+    }
+    if (hasDelegationMarkers(agent)) {
+      return (await delegations).credentialAssignment(agent, turnId);
+    }
+    const store = await ready;
+    const bot = await resolveBotForAgent(store, await store.list(), agent);
+    if (!bot || bot.archivedAt || (bot.agentId === agent.id ? bot.mcpMainUnverified : !isVerifiedSecondaryChat(bot, agent))) return;
+    return { botId: bot.id, taskId: turnId, assignmentId: turnId };
+  }
+
+  const credentialTools = vault ? [credentialTool(vault, async ({ agent, paseo }, scope) => {
+    const actual = await verifyDelegationSource(agent, paseo);
+    const turnId = actual.activeTurn?.turnId;
+    if (!turnId || !actual.workspaceId || actual.background !== agent.background ||
+        actual.metadata?.[unverifiedHubLaunch] === true || actual.metadata?.[EXTRACTOR_METADATA_KEY] !== undefined) throw Error("KC_DENIED");
+    const task = await credentialTask(actual, paseo, turnId);
+    if (!task) throw Error("KC_DENIED");
+    const owner = await memoryOwner(actual, scope, true);
+    if (owner.id !== scope) throw Error("KC_DENIED");
+    const entries = await owner.view.listEntries(scope, { category: "facts" });
+    const assignment = { ...task, turnId, scope, sessionId: actual.id, workspaceId: actual.workspaceId,
+      background: agent.background, hostId: await currentSelfId(paseo) };
+    return { assignment, entries };
+  }, lifetime.signal)] : [];
+
   const optionalScope = { scope: sharedScope.optional().describe("An explicitly granted shared scope. Omit for the current owner's memory.") };
   const readMemoryTools = [
+    ...credentialTools,
     memoryTool("bot_mem_ls", "Browse memory categories (preferences, facts, events, experience, rules) and L0 summaries, or list active entries under one category.",
       memLsInput.extend(optionalScope), async (bot, value) => ({ role: bot.role, ...(await bot.view.ls(bot.id, value)) }), { readOnly: true }),
     memoryTool("bot_mem_search", "Search structured memories with hybrid keyword, bigram, tag, entity, importance, and recency ranking. Returns L0 (or L1) matches.",
@@ -3626,5 +3691,15 @@ export default function contribute(server: PluginServerContext) {
   }).catch((error) => {
     if (!lifetime.signal.aborted) console.warn("Bot event worker stopped:", error);
   });
+  vault?.subscribe?.(async (value, sequence) => {
+    try {
+      const service = await knowledge;
+      await service.linkCredential(value, sequence);
+      notify();
+      return true;
+    } catch {
+      return false;
+    }
+  }, lifetime.signal);
   return async () => { lifetime.abort(); listeners.clear(); reviewListeners.clear(); await meetings.dispose(); };
 }

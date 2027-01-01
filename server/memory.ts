@@ -5,6 +5,7 @@ import type { z } from "zod";
 import { MEMORY_CATEGORIES, type Memory, type MemoryCategory, type MemoryHistoryItem,
   type memForgetInput, type memLsInput, type memOverviewInput, type memReadInput, type memSearchInput, type memUpsertInput } from "../shared/bots.ts";
 import { createKeyedSerialQueue } from "./serial-queue.ts";
+import { credentialReference } from "../shared/credentials.ts";
 import type { Assistant } from "./store.ts";
 import { readJson, writeJson } from "./json-file.ts";
 
@@ -186,7 +187,7 @@ function buildCache(entries: Memory[]): MemoryCache {
 
 export interface MemoryBackend {
   load(owner: string): Promise<Memory[]>;
-  save(owner: string, entries: Memory[]): Promise<void>;
+  save(owner: string, entries: Memory[], linkedId?: string): Promise<void>;
   verify?(owner: string, entry: Memory): Promise<void>;
   query?(owner: string, text: string): Promise<string[]>;
 }
@@ -349,6 +350,7 @@ export function createMemoryStore(root: string, legacyStore?: StoreReader, backe
   type MemoryAuthor = MemoryHistoryItem["by"];
 
   function checkRevision(entry: Memory, revision?: number) {
+    if (entry.eventId?.startsWith("credential:")) throw Error("KC_DENIED");
     if (entry.revision !== revision) throw new Error("MEMORY_CONFLICT");
   }
 
@@ -367,6 +369,37 @@ export function createMemoryStore(root: string, legacyStore?: StoreReader, backe
   }
 
   return {
+    // The owner service retries the same per-reference sequence until KC commits it.
+    async linkCredential(value: unknown, sequence: number) {
+      const link = credentialReference.parse(value);
+      if (!backend || !Number.isSafeInteger(sequence) || sequence < 1) throw Error("KC_DENIED");
+      return queueFor(link.scope)(async () => {
+        const entries = await readEntries(link.scope);
+        const eventId = "credential:" + link.ref;
+        const previous = entries.find(entry => entry.eventId === eventId);
+        const l2 = JSON.stringify(link);
+        if (previous?.revision === sequence && previous.l2 === l2) return;
+        if (sequence !== (previous?.revision ?? 0) + 1 || previous?.archived) throw Error("MEMORY_CONFLICT");
+        if (previous && credentialReference.parse(JSON.parse(previous.l2)).purpose !== link.purpose) throw Error("MEMORY_CONFLICT");
+        const now = new Date().toISOString();
+        const archived = link.state === "revoked";
+        const l0 = link.purpose.replaceAll("_", " ");
+        const id = previous?.id ?? randomUUID();
+        const entry: Memory = {
+          id, eventId, uri: previous?.uri ?? allocateUri("facts", l0, entries),
+          category: "facts", l0, l1: l0 + " · " + link.state, l2,
+          tags: ["credential", link.state], entities: [], importance: 2, pinned: false,
+          source: "user", archived, revision: sequence, createdAt: previous?.createdAt ?? now,
+          updatedAt: now, accessCount: previous?.accessCount ?? 0,
+          history: appendHistory(previous?.history ?? [], {
+            revision: sequence, action: archived ? "forget" : previous ? "update" : "add", by: "system", at: now,
+          }),
+        };
+        if (previous) entries[entries.indexOf(previous)] = entry;
+        else entries.unshift(entry);
+        await backend.save(link.scope, entries, id);
+      });
+    },
     importEntries: (botId: string, entries: Memory[]) => queueFor(botId)(() => saveEntries(botId, entries)),
     listEntries: (botId: string, options?: {
       category?: MemoryCategory;
@@ -415,7 +448,7 @@ export function createMemoryStore(root: string, legacyStore?: StoreReader, backe
     }),
 
     extractionContext: (botId: string, query: string) => queueFor(botId)(async () => {
-      const entries = await readEntries(botId);
+      const entries = (await readEntries(botId)).filter(entry => !entry.eventId?.startsWith("credential:"));
       const cache = await ensureCache(botId, entries);
       return scoreSearch(entries, cache, { query }).slice(0, 5).map(
         ({ entry: { id, category, l0, l1, l2, tags, revision } }) =>

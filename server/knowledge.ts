@@ -245,6 +245,10 @@ export async function createKnowledge(root: string, store: Store, signal: AbortS
   return {
     get memory() { return runtime.memoryStore; },
     get enabled() { return config.enabled; },
+    linkCredential: (value: unknown, sequence: number) => serialized(async () => {
+      if (!config.enabled || signal.aborted) throw Error("KC_DENIED");
+      await runtime.memoryStore.linkCredential(value, sequence);
+    }),
     handle: (input: z.infer<typeof knowledgeRpc.input>) => serialized(() => handle(input)),
     scopes, prompt, revoke, propose, status, worker, authorized, issueGrants, answerMemberQuery,
     async owner(id: string, scope?: string) {

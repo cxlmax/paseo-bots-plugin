@@ -175,7 +175,7 @@ export function createVault(config: KnowledgeConfig, onCommit?: () => void, seri
 
   const backend: MemoryBackend = {
     load: scope => serialize(scope)(async () => (await load(scope)).entries),
-    async save(scope, next) {
+    async save(scope, next, linkedId) {
       const entries = memory.array().parse(next);
       const incoming = new Map(entries.map(entry => [entry.id, entry]));
       if (incoming.size !== entries.length) throw Error("MEMORY_CONFLICT");
@@ -185,12 +185,15 @@ export function createVault(config: KnowledgeConfig, onCommit?: () => void, seri
         for (const entry of entries) {
           const original = previous.get(entry.id);
           if (original && JSON.stringify(original) === JSON.stringify(entry)) continue;
+          if ((original?.eventId?.startsWith("credential:") || entry.eventId?.startsWith("credential:")) &&
+              linkedId !== entry.id) throw Error("KC_DENIED");
           if (original && entry.revision <= original.revision) throw Error("MEMORY_CONFLICT");
           if (state.tombstones.includes(digest(entry.eventId || entry.id))) throw Error("KC_FORGOTTEN");
           if (sensitive(JSON.stringify(entry))) throw Error("KC_SECRET");
           changes.push({ id: entry.id, entry });
         }
         for (const entry of state.entries) if (!incoming.has(entry.id)) {
+          if (entry.eventId?.startsWith("credential:")) throw Error("KC_DENIED");
           state.tombstones.push(digest(entry.eventId || entry.id));
           changes.push({ id: entry.id, entry: null });
         }

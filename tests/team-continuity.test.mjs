@@ -164,6 +164,10 @@ test("a remote worker scopes receipts to the origin and delivery, resumes across
   assert.equal((await api.memberIdentity(agent.id, agent.cwd)).hostId, route.hostId);
   assert.equal(await api.memberIdentity(agent.id, "wrong"), undefined);
   await api.before(p, agent.id, "turn-1");
+  assert.deepEqual(await api.credentialAssignment(agent.id, agent.cwd, "turn-1", route.teamId),
+    { botId: route.botId, taskId: submit.taskId, assignmentId: route.deliveryId });
+  assert.equal(await api.credentialAssignment(agent.id, agent.cwd, "turn-2", route.teamId), undefined);
+  assert.equal(await api.credentialAssignment(agent.id, agent.cwd, "turn-1", "other"), undefined);
   const query = api.queryCoordinator(agent.id, agent.cwd, { query: "first" });
   let question;
   for (let i = 0; i < 20 && !question; i++) question = (await handler({ ...route, op: "status" })).queries?.[0];
@@ -182,6 +186,7 @@ test("a remote worker scopes receipts to the origin and delivery, resumes across
   const input = { taskId: "task", action: "complete", text: "finished" };
   await tool.execute(input, { agent, paseo: p });
   await tool.execute(input, { agent, paseo: p });
+  assert.equal(await api.credentialAssignment(agent.id, agent.cwd, "turn-1", route.teamId), undefined);
   await api.after(p, agent.id, "turn-1", { kind: "completed" });
   delete agent.activeTurn;
   const status = await handler({ ...route, op: "status" });
@@ -302,6 +307,7 @@ test("Team scheduling pauses new deliveries, rebuilds missing members with a che
   assert.equal((await current()).tasks[1].queued, true);
   assert.deepEqual(await rpc({ op: "pause", main }), {});
   await api.before(p, first.id, first.turnId);
+  assert.equal(await api.credentialAssignment(first.id, agents.get(first.id).cwd, first.turnId, team.id), undefined);
   await invoke(first.id, "team_message", { action: "complete", text: "done", taskId: tasks[0].id });
   delete agents.get(first.id).activeTurn;
   await api.after(p, first.id, first.turnId, { kind: "completed" });
@@ -312,6 +318,8 @@ test("Team scheduling pauses new deliveries, rebuilds missing members with a che
   assert.equal(deliveries.length, 2);
   const second = deliveries[1];
   await api.before(p, second.id, second.turnId);
+  assert.deepEqual(await api.credentialAssignment(second.id, agents.get(second.id).cwd, second.turnId, team.id),
+    { botId: "b", taskId: tasks[1].id, assignmentId: second.messageId });
   await invoke(second.id, "team_message", { action: "comment", text: "milestone", taskId: tasks[1].id,
     checkpoint: { summary: "controlled milestone", next: "verify file" } });
   agents.delete(second.id);

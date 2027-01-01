@@ -7,6 +7,7 @@ import { TurboModuleRegistry, type TurboModule } from "react-native";
 import { z } from "zod";
 import { teamRpc, isTeamSidebarRequest, type TeamResult } from "../shared/teams";
 import { knowledgeRpc, type KnowledgeStatus } from "../shared/knowledge";
+import { credentialsRpc, type CredentialControl, type CredentialPanel } from "../shared/credentials";
 import { assistantChanges, assistantRpc, teamPreview, type ChangeTarget } from "../shared/bots";
 import { messages } from "./strings";
 import { createSidebarOrder } from "./sidebar-order";
@@ -30,6 +31,7 @@ type Invoke = (input: ChangeInput) => Promise<z.output<typeof assistantRpc.outpu
 type HostInvoke = Invoke & {
   teams?(input: z.input<typeof teamRpc.input>): Promise<TeamResult>;
   knowledge?(input: z.input<typeof knowledgeRpc.input>): Promise<KnowledgeStatus>;
+  credentials?(input: CredentialControl): Promise<CredentialPanel>;
   watchList?(changed: (target?: ChangeTarget) => void): () => void;
 };
 const runtimeKey = Symbol.for("personal-assistants.client.v1");
@@ -144,6 +146,7 @@ export function connectAssistantHost(client: PluginClientContext, onConnected?: 
   const invoke = Object.assign((input: ChangeInput) => client.rpc(assistantRpc, input), {
     teams: (input: z.input<typeof teamRpc.input>) => client.rpc(teamRpc, input),
     knowledge: (input: z.input<typeof knowledgeRpc.input>) => client.rpc(knowledgeRpc, input),
+    credentials: (input: CredentialControl) => client.rpc(credentialsRpc, input),
     watchList(changed: (target?: ChangeTarget) => void) {
       const stop = client.subscribe(assistantChanges, {}, ({ target }) => changed(target));
       void stop.ready.catch(() => {});
@@ -171,6 +174,14 @@ export function useTeamCall() {
   return (hostId: string, input: z.input<typeof teamRpc.input>) => {
     if (!isTeamSidebarRequest(input)) return invoke(input);
     return sources.get(hostId)?.teams?.(input) ?? invoke({ ...input, hostId });
+  };
+}
+
+export function useCredentialCall() {
+  const invoke = useSidebarRpc(credentialsRpc);
+  return (input: CredentialControl) => {
+    const host = input.hostId ? sources.get(input.hostId) : undefined;
+    return host?.credentials?.(input) ?? invoke(input);
   };
 }
 

@@ -1,6 +1,12 @@
 # Common mistakes
 
+## Treating a public credential reference as an editable note
+
+An ordinary update, import, external Markdown edit or restore can change the meaning of an approved reference. Reserve the event identity in the KC backend, bind the project and operation, and require consecutive revisions from the owner service. A lost acknowledgment may repeat the exact same revision. A revoked reference must stay closed after restart. Run `tests/credentials.test.mjs` and `tests/kc-replica.mjs` to check conflicting revisions, purpose changes, imported replacements, revoked reads and retrieval through the replica.
+
 ## Reusing an approval after a destination changes
+
+The assignment can also change while review is open. Re-read the host session, running task, delivery, workspace, turn and current project grant before consuming the approval. Reject a result from an earlier assignment even if the same Bot owns both. Use `tests/credentials.test.mjs` and `tests/team-continuity.test.mjs` to exercise changed and canceled assignments, forged schedule runs, concurrent approval reuse and local and remote Teams.
 
 A target ID can outlive the URL, SSH host key or database certificate stored under it. Sign the exact registered destination and fixed operation. Reconstruct both at execution time and reject a changed registration before opening the connection. Check the service identity during the handshake and discard server output. In `deploy/credential-vault`, run `TestApprovedHealthDestination`, `TestControlledSSHStatus` and the isolated `TestPostgreSQLReadOnly` from the Agent guide. Change the destination under the same ID, replay the permit and substitute a certificate. Only the original approved operation may reach the service.
 

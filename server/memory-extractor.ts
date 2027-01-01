@@ -7,7 +7,7 @@ import { digest, sensitive } from "./knowledge-vault.ts";
 
 export const EXTRACTOR_METADATA_KEY = "personal-assistants.memory-extractor";
 
-const EXPLICIT_BOT_TOOL_RE = /^bot_(?:mem_upsert|mem_forget|import|import_file|export|create)$/;
+const EXPLICIT_BOT_TOOL_RE = /^bot_(?:credentials|mem_upsert|mem_forget|import|import_file|export|create)$/;
 const RECALL_TOOL_RE = /^(?:bot_mem_(?:ls|search|overview|read)|team_history)$/;
 const PASEO_TOOL_PREFIX_RE = /^(?:paseo[._]|mcp__paseo__)/;
 

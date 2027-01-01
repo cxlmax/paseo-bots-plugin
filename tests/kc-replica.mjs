@@ -542,6 +542,52 @@ test("a coordinator, two grants and an independent reader enforce approval, fres
   assert.equal(reads, 1);
 });
 
+test("the replica exposes only the approved reference and removes the revoked projection", async t => {
+  const root = await disposable(t);
+  const { base, start } = await replica(t, join(root, "server"));
+  await start();
+  setEnv(t, "KC_SYNC_SECRET", syncSecret);
+  setEnv(t, "KC_GRANT_SECRET", grantSecret);
+  const vault = join(root, "vault");
+  await mkdir(vault);
+  const script = (await exec(python, ["-B", "-c", "import scripts.mcp_stdio as s; print(s.__file__)"])).stdout.trim();
+  const config = { enabled: true, python, script, vault, server: base };
+  await writeFile(join(root, "knowledge.json"), JSON.stringify(config));
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const service = await createKnowledge(root, {}, controller.signal);
+  const link = { scope, ref: randomBytes(16).toString("hex"), purpose: "https_health", state: "active" };
+  const sentinel = randomBytes(30).toString("hex");
+  await assert.rejects(service.linkCredential({ ...link, value: sentinel }, 1));
+  await service.linkCredential(link, 1);
+  await service.linkCredential(link, 1);
+  assert.equal((await service.handle({ op: "sync" })).pending, 0);
+  const reader = workerReader();
+  const load = min => reader(signGrant(base, scope, "credential-lab", min, 1), () => assert.fail("unexpected fallback"));
+  const response = await load(1);
+  assert.equal(response.route, "server");
+  assert.equal(response.entries.length, 1);
+  const [item] = response.entries;
+  assert.deepEqual(JSON.parse(item.l2), link);
+  const detail = await service.memory.read(scope, { target: item.id, includeHistory: true });
+  assert.equal(detail.entry.l2, item.l2);
+  assert.equal(detail.entry.history.length, 1);
+  const result = await service.memory.search(scope, { query: "https health" });
+  assert.equal(result.results[0].id, item.id);
+  const path = join(scopeRoot(vault, scope), notePath(item.id));
+  const source = await readFile(path, "utf8");
+  await writeFile(path, source.replace("https_health", "ssh_status"));
+  await assert.rejects(createVault(config).applyExternal(scope, item.id, 1), /KC_DENIED/);
+  await writeFile(path, source);
+  await service.linkCredential({ ...link, state: "revoked" }, 2);
+  assert.equal((await service.handle({ op: "sync" })).pending, 0);
+  assert.deepEqual((await load(2)).entries, []);
+  await assert.rejects(stat(path), { code: "ENOENT" });
+  for (const encoding of ["utf8", "base64", "base64url", "hex"]) {
+    assert.ok(!JSON.stringify([response, detail, result, source]).includes(Buffer.from(sentinel).toString(encoding)));
+  }
+});
+
 test("a missing vault or redirected scope fails closed before a read or write", async t => {
   const root = await disposable(t);
   const vault = join(root, "vault");

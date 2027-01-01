@@ -257,6 +257,35 @@ test("Knowledge Compiler displays fallback, pending sync and scoped access for t
   }
 });
 
+test("the vault tab offers only host-approved controls and keeps values out of the settings form", () => {
+  const { CredentialSettings } = loadModule(resolve(import.meta.dirname, "../client/credential-settings"));
+  const client = new QueryClient();
+  const props = { theme, id: "primary", hostId: "office", data: { t: translator, locale: "en" } };
+  const render = panel => {
+    client.setQueryData(["credentials", "office", "primary"], {
+      actions: [], scopes: [], references: [], audit: [], ...panel,
+    });
+    return renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(CredentialSettings, props)));
+  };
+  try {
+    assert.match(render({ state: "unsupported" }), /vaultUnsupported.*vaultCheck/);
+    assert.match(render({ state: "locked", actions: ["unlock"] }), /vaultLocked.*vaultUnlock/);
+    assert.match(render({ state: "offline" }), /vaultOffline.*vaultCheck/);
+    assert.match(render({ state: "denied" }), /vaultDenied/);
+    assert.match(render({ state: "ready", scopes: ["project:forest"] }), /vaultEmpty/);
+    const html = render({
+      state: "ready", actions: ["rotate", "lock", "add"], scopes: ["project:forest"],
+      references: [{ scope: "project:forest", ref: "1".repeat(32), purpose: "https_health", state: "active" }],
+      pending: 2, outcome: "pending",
+      audit: [{ action: "lock", state: "complete", at: "2027-01-01T00:00:00Z" }],
+    });
+    assert.match(html, /vaultHealth.*vaultActive.*vaultRotate.*vaultAccess.*knowledgePending.*vaultActivity.*vaultPending.*vaultLock.*vaultAdd/);
+    assert.doesNotMatch(html, /vaultRevoke|vaultView|<input|111111111111/);
+  } finally {
+    client.clear();
+  }
+});
+
 test("registers and disposes native shortcut actions and editable bindings", () => {
   const contribute = loadModule(resolve(import.meta.dirname, "../index.client")).default;
   const actions = new Set();
