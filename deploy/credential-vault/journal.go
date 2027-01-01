@@ -129,8 +129,14 @@ func (j *Journal) store(row Record, enqueue bool) (Checkpoint, error) {
 	}
 	var next Checkpoint
 	err := j.db.Update(func(tx *bolt.Tx) error {
-		var err error
+		task, ok, err := rotationFor(tx, ref.Entry)
+		if err != nil {
+			return err
+		}
 		next, err = j.storeIn(tx, row, enqueue)
+		if err == nil && ok && !next.Deleted && task.Verified == (Checkpoint{}) && next != task.Reencrypted {
+			return ErrReview
+		}
 		return err
 	})
 	if err != nil {
@@ -159,6 +165,9 @@ func (j *Journal) storeIn(tx *bolt.Tx, row Record, enqueue bool) (Checkpoint, er
 	}
 	if previous == next {
 		return next, nil
+	}
+	if hasRetiredReader(tx, row) {
+		return Checkpoint{}, ErrDenied
 	}
 	data, err := json.Marshal(publication{Head: next, Record: row})
 	if err != nil {
@@ -197,39 +206,62 @@ func (j *Journal) Read(ref Reference, device Digest) (Checkpoint, Record, error)
 // Flush sends a single ordered stream. Every acknowledgment must match the
 // corresponding signed revision before it can clear that outbox entry.
 func (j *Journal) Flush(publish func(Record) (Checkpoint, error)) error {
+	return j.flush(publish, nil)
+}
+
+func (j *Journal) flush(publish func(Record) (Checkpoint, error), reconcile func([]Record) (Checkpoint, error)) error {
 	j.sending.Lock()
 	defer j.sending.Unlock()
 	for {
-		var key []byte
-		var item publication
+		var keys [][]byte
+		var batch []Record
+		var expected Checkpoint
 		err := j.db.View(func(tx *bolt.Tx) error {
-			k, v := tx.Bucket(outbox).Cursor().First()
-			if k == nil {
-				return nil
+			cursor := tx.Bucket(outbox).Cursor()
+			for k, v := cursor.First(); k != nil; k, v = cursor.Next() {
+				if len(k) != 24 || len(batch) >= maxReconcileRows {
+					return ErrDenied
+				}
+				ref := Reference{Vault: j.vault, Entry: ID(k[:16])}
+				p, err := j.decode(v, ref)
+				if err != nil || p.Head.Revision != binary.BigEndian.Uint64(k[16:]) || len(batch) > 0 && expected.Reference != ref {
+					return ErrDenied
+				}
+				keys = append(keys, bytes.Clone(k))
+				batch = append(batch, p.Record)
+				expected = p.Head
+				if reconcile == nil || !hasRetiredReader(tx, p.Record) {
+					return nil
+				}
 			}
-			if len(k) != 24 {
+			if len(batch) != 0 {
 				return ErrDenied
 			}
-			key = bytes.Clone(k)
-			ref := Reference{Vault: j.vault, Entry: ID(k[:16])}
-			p, err := j.decode(v, ref)
-			if err != nil || p.Head.Revision != binary.BigEndian.Uint64(k[16:]) {
-				return ErrDenied
-			}
-			item = p
 			return nil
 		})
-		if err != nil || key == nil {
+		if err != nil || len(batch) == 0 {
 			return err
 		}
-		ack, err := publish(item.Record)
+		var ack Checkpoint
+		if len(batch) == 1 {
+			ack, err = publish(batch[0])
+		} else {
+			ack, err = reconcile(batch)
+		}
 		if err != nil {
 			return err
 		}
-		if ack != item.Head {
+		if ack != expected {
 			return ErrDenied
 		}
-		if err = j.db.Update(func(tx *bolt.Tx) error { return tx.Bucket(outbox).Delete(key) }); err != nil {
+		if err = j.db.Update(func(tx *bolt.Tx) error {
+			for _, key := range keys {
+				if err := tx.Bucket(outbox).Delete(key); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
 			return err
 		}
 	}

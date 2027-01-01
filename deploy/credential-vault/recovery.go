@@ -60,6 +60,10 @@ func (j *Journal) currentRecords(tx *bolt.Tx) ([]Record, error) {
 	if k, _ := tx.Bucket(outbox).Cursor().First(); k != nil {
 		return nil, ErrDenied
 	}
+	return j.allRecords(tx)
+}
+
+func (j *Journal) allRecords(tx *bolt.Tx) ([]Record, error) {
 	var rows []Record
 	err := tx.Bucket(heads).ForEach(func(k, v []byte) error {
 		if len(k) != 16 || len(v) > maxWire {
@@ -206,16 +210,42 @@ func (j *Journal) Reencrypt(expected Checkpoint, signer ed25519.PrivateKey, writ
 		row.Manifest.Recipients[1] != Fingerprint(recovery) {
 		return Checkpoint{}, ErrDenied
 	}
+	next, err := j.reseal(head, row, signer, writer, recovery, readers)
+	if err != nil {
+		return Checkpoint{}, err
+	}
+	var updated Checkpoint
+	err = j.db.Update(func(tx *bolt.Tx) error {
+		var err error
+		updated, err = j.storeIn(tx, next, true)
+		if err != nil {
+			return err
+		}
+		// A separate grant may follow a restriction before the source value
+		// changes. The pending check follows this exact reseal of the same value.
+		task, ok, err := rotationFor(tx, head.Entry)
+		if err != nil || !ok || task.Verified != (Checkpoint{}) {
+			return err
+		}
+		if task.Reencrypted != head {
+			return ErrDenied
+		}
+		task.Reencrypted = updated
+		return saveTask(tx.Bucket(rotationTasks), task)
+	})
+	if err != nil {
+		return Checkpoint{}, err
+	}
+	return updated, nil
+}
+
+func (j *Journal) reseal(head Checkpoint, row Record, signer ed25519.PrivateKey, writer *age.HybridIdentity, recovery *age.HybridRecipient, readers []*age.HybridRecipient) (Record, error) {
 	value, err := openCurrent(head, row, j.key, writer)
 	if err != nil {
-		return Checkpoint{}, err
+		return Record{}, err
 	}
 	defer clear(value.Secret)
-	next, err := Seal(head, signer, writer.Recipient(), recovery, readers, value)
-	if err != nil {
-		return Checkpoint{}, err
-	}
-	return j.Commit(next)
+	return Seal(head, signer, writer.Recipient(), recovery, readers, value)
 }
 
 // Recover runs in the isolated recovery process. Only encrypted publications

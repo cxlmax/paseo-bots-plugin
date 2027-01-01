@@ -16,6 +16,8 @@ A clean marker scan can miss an unexpected bucket, extra property or duplicate J
 
 A writer can lose a successful acknowledgment just before it revokes a reader. Rejecting every retry that names the retired key can block the subsequent re-encryption. Compare the signature and exact committed head before acknowledging that retry. Keep the retired reader blocked throughout and reject any new publication for its keys. Apply the same check when recovering a queue after a restart. Run `go test -run TestPersistentRoster` in `deploy/credential-vault` and verify the old receipt, revoked read, rejected new write and replacement publication.
 
+When a queued revision has never reached the receiver, an exact committed receipt cannot exist. Submit the retired revisions with the first safe successor in a single transaction. Check the writer identity, signature chain, entry identity and current recipient set before acknowledging the final head. Keep the source rotation task across a later grant. In `TestRemoveReadersAndVerifyRotation`, lose both a restriction reply and a batch reply, retry the queue, then verify the old service value fails and only the intended task closes.
+
 ## Copying recalled evidence into new memory
 
 A read-only reply can repeat a note from another project or a Team. Running extraction on that reply can create a second private copy with its own lifetime. Before starting the KC helper, check the current turn's tools and their MCP origin. Skip turns whose tools only recall memory or Team history. Exercise the supported tool names, legacy capture and an external tool with the same name in `tests/memory-tools.test.mjs`. Ask for a stored reference in a new chat and verify the private record count stays flat.

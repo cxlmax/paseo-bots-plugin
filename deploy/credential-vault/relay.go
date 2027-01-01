@@ -26,6 +26,7 @@ type Relay struct {
 }
 
 const publishPath = "/v1/publish"
+const reconcilePath = "/v1/reconcile"
 const currentPath = "/v1/current"
 const rosterPath = "/v1/roster"
 const maxWire = 2 * maxEnvelope
@@ -40,8 +41,12 @@ var (
 )
 
 func decodeMessage(body io.Reader, value any) error {
-	data, err := io.ReadAll(io.LimitReader(body, maxWire+1))
-	if err != nil || len(data) > maxWire {
+	return decodeLimited(body, value, maxWire)
+}
+
+func decodeLimited(body io.Reader, value any, limit int) error {
+	data, err := io.ReadAll(io.LimitReader(body, int64(limit)+1))
+	if err != nil || len(data) > limit {
 		return ErrDenied
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -68,6 +73,17 @@ func (r Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	switch req.URL.EscapedPath() {
+	case reconcilePath:
+		var batch []Record
+		if r.Registry == nil || !key.Equal(r.Registry.authority.WriterTLS) || decodeLimited(req.Body, &batch, maxReconcileWire) != nil {
+			break
+		}
+		head, err := r.Registry.reconcile(key, batch)
+		if err != nil {
+			break
+		}
+		json.NewEncoder(w).Encode(head)
+		return
 	case rosterPath:
 		var row SignedRoster
 		if r.Registry == nil || !key.Equal(r.Registry.authority.WriterTLS) || decodeMessage(req.Body, &row) != nil {
@@ -146,8 +162,12 @@ func Connect(origin string, config *tls.Config) (*Client, error) {
 }
 
 func (c *Client) post(ctx context.Context, path string, input, output any) error {
+	limit := maxWire
+	if path == reconcilePath {
+		limit = maxReconcileWire
+	}
 	data, err := json.Marshal(input)
-	if err != nil || len(data) > maxWire {
+	if err != nil || len(data) > limit {
 		return ErrDenied
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.origin+path, bytes.NewReader(data))
