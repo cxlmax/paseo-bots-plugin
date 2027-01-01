@@ -38,6 +38,16 @@ func OpenJournal(path string, vault ID, key ed25519.PublicKey) (*Journal, error)
 		return nil, err
 	}
 	err = db.Update(func(tx *bolt.Tx) error {
+		expected := append(bytes.Clone(vault[:]), key...)
+		if meta := tx.Bucket([]byte("identity-v1")); meta != nil {
+			if !bytes.Equal(meta.Get([]byte("publisher")), expected) || tx.Bucket(heads) == nil || tx.Bucket(outbox) == nil {
+				return ErrDenied
+			}
+			return nil
+		}
+		if k, _ := tx.Cursor().First(); k != nil {
+			return ErrDenied
+		}
 		for _, name := range [][]byte{heads, outbox} {
 			if _, err := tx.CreateBucketIfNotExists(name); err != nil {
 				return err
@@ -46,10 +56,6 @@ func OpenJournal(path string, vault ID, key ed25519.PublicKey) (*Journal, error)
 		meta, err := tx.CreateBucketIfNotExists([]byte("identity-v1"))
 		if err != nil {
 			return err
-		}
-		expected := append(bytes.Clone(vault[:]), key...)
-		if prior := meta.Get([]byte("publisher")); prior != nil && !bytes.Equal(prior, expected) {
-			return ErrDenied
 		}
 		return meta.Put([]byte("publisher"), expected)
 	})
@@ -61,6 +67,43 @@ func OpenJournal(path string, vault ID, key ed25519.PublicKey) (*Journal, error)
 }
 
 func (j *Journal) Close() error { return j.db.Close() }
+
+// Observe pins the first externally approved checkpoint on a new device.
+// Later reads must repeat it exactly or advance one signed link. Gaps need
+// explicit reconciliation by the owner before this device can resume.
+func (j *Journal) Observe(approved Checkpoint, row Record) error {
+	if approved.Vault != j.vault || approved.Revision == 0 || approved.Generation != approved.Revision {
+		return ErrDenied
+	}
+	checked, err := Advance(approved, row, j.key)
+	if err != nil || checked != approved {
+		return ErrDenied
+	}
+	return j.db.Update(func(tx *bolt.Tx) error {
+		bucket, err := tx.CreateBucketIfNotExists([]byte("observations-v1"))
+		if err != nil {
+			return err
+		}
+		if old := bucket.Get(approved.Entry[:]); old != nil {
+			var prior Checkpoint
+			if json.Unmarshal(old, &prior) != nil {
+				return ErrDenied
+			}
+			next, err := Advance(prior, row, j.key)
+			if err != nil || next != approved {
+				return ErrDenied
+			}
+			if prior == approved {
+				return nil
+			}
+		}
+		data, err := json.Marshal(approved)
+		if err != nil {
+			return err
+		}
+		return bucket.Put(approved.Entry[:], data)
+	})
+}
 
 func (j *Journal) decode(data []byte, ref Reference) (publication, error) {
 	var current publication
@@ -86,38 +129,49 @@ func (j *Journal) store(row Record, enqueue bool) (Checkpoint, error) {
 	}
 	var next Checkpoint
 	err := j.db.Update(func(tx *bolt.Tx) error {
-		bucket := tx.Bucket(heads)
-		previous := Checkpoint{Reference: ref}
-		if old := bucket.Get(ref.Entry[:]); old != nil {
-			stored, err := j.decode(old, ref)
-			if err != nil {
-				return err
-			}
-			previous = stored.Head
-		}
-		checked, err := Advance(previous, row, j.key)
-		if err != nil {
-			return err
-		}
-		next = checked
-		if previous == next {
-			return nil
-		}
-		data, err := json.Marshal(publication{Head: next, Record: row})
-		if err != nil {
-			return err
-		}
-		if err = bucket.Put(ref.Entry[:], data); err != nil {
-			return err
-		}
-		if enqueue {
-			id := binary.BigEndian.AppendUint64(bytes.Clone(ref.Entry[:]), next.Revision)
-			return tx.Bucket(outbox).Put(id, data)
-		}
-		return nil
+		var err error
+		next, err = j.storeIn(tx, row, enqueue)
+		return err
 	})
 	if err != nil {
 		return Checkpoint{}, err
+	}
+	return next, nil
+}
+
+func (j *Journal) storeIn(tx *bolt.Tx, row Record, enqueue bool) (Checkpoint, error) {
+	ref := row.Manifest.Reference
+	if ref.Vault != j.vault {
+		return Checkpoint{}, ErrDenied
+	}
+	bucket := tx.Bucket(heads)
+	previous := Checkpoint{Reference: ref}
+	if old := bucket.Get(ref.Entry[:]); old != nil {
+		stored, err := j.decode(old, ref)
+		if err != nil {
+			return Checkpoint{}, err
+		}
+		previous = stored.Head
+	}
+	next, err := Advance(previous, row, j.key)
+	if err != nil {
+		return Checkpoint{}, err
+	}
+	if previous == next {
+		return next, nil
+	}
+	data, err := json.Marshal(publication{Head: next, Record: row})
+	if err != nil {
+		return Checkpoint{}, err
+	}
+	if err = bucket.Put(ref.Entry[:], data); err != nil {
+		return Checkpoint{}, err
+	}
+	if enqueue {
+		id := binary.BigEndian.AppendUint64(bytes.Clone(ref.Entry[:]), next.Revision)
+		if err = tx.Bucket(outbox).Put(id, data); err != nil {
+			return Checkpoint{}, err
+		}
 	}
 	return next, nil
 }

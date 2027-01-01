@@ -3,6 +3,7 @@ package credentialvault
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/json"
@@ -16,13 +17,15 @@ import (
 // Its HTTP server must require and verify client certificates. Enrollments
 // come from an independently approved directory, never request JSON.
 type Relay struct {
-	Store  *Journal
-	Writer Digest
-	Lookup func(Digest) (Digest, bool)
+	Registry *Registry
+	Store    *Journal
+	Writer   Digest
+	Lookup   func(Digest) (Digest, bool)
 }
 
 const publishPath = "/v1/publish"
 const currentPath = "/v1/current"
+const rosterPath = "/v1/roster"
 const maxWire = 2 * maxEnvelope
 
 func decodeMessage(body io.Reader, value any) error {
@@ -41,34 +44,66 @@ func decodeMessage(body io.Reader, value any) error {
 func (r Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
-	if r.Store == nil || req.Method != http.MethodPost || req.TLS == nil || len(req.TLS.VerifiedChains) == 0 ||
+	if (r.Registry == nil && r.Store == nil) || req.Method != http.MethodPost || req.TLS == nil || len(req.TLS.VerifiedChains) == 0 ||
 		len(req.TLS.VerifiedChains[0]) == 0 || req.URL.RawQuery != "" || req.URL.ForceQuery {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
-	peer := sha256.Sum256(req.TLS.VerifiedChains[0][0].Raw)
+	leaf := req.TLS.VerifiedChains[0][0]
+	peer := sha256.Sum256(leaf.Raw)
+	key, ok := leaf.PublicKey.(ed25519.PublicKey)
+	if r.Registry != nil && (!ok || leaf.IsCA || !time.Now().Before(leaf.NotAfter)) {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
 	switch req.URL.EscapedPath() {
-	case publishPath:
-		var row Record
-		if peer != r.Writer || decodeMessage(req.Body, &row) != nil {
+	case rosterPath:
+		var row SignedRoster
+		if r.Registry == nil || !key.Equal(r.Registry.authority.WriterTLS) || decodeMessage(req.Body, &row) != nil {
 			break
 		}
-		checkpoint, err := r.Store.Publish(row)
+		head, err := r.Registry.Update(key, row)
+		if err != nil {
+			break
+		}
+		json.NewEncoder(w).Encode(head)
+		return
+	case publishPath:
+		var row Record
+		if r.Registry != nil && !key.Equal(r.Registry.authority.WriterTLS) || r.Registry == nil && peer != r.Writer || decodeMessage(req.Body, &row) != nil {
+			break
+		}
+		var checkpoint Checkpoint
+		var err error
+		if r.Registry != nil {
+			checkpoint, err = r.Registry.publish(key, row)
+		} else {
+			checkpoint, err = r.Store.Publish(row)
+		}
 		if err != nil {
 			break
 		}
 		json.NewEncoder(w).Encode(checkpoint)
 		return
 	case currentPath:
-		if r.Lookup == nil {
-			break
-		}
-		device, allowed := r.Lookup(peer)
 		var ref Reference
-		if !allowed || decodeMessage(req.Body, &ref) != nil {
+		if decodeMessage(req.Body, &ref) != nil {
 			break
 		}
-		head, row, err := r.Store.Read(ref, device)
+		var head Checkpoint
+		var row Record
+		var err error
+		if r.Registry != nil {
+			head, row, err = r.Registry.fetch(key, ref)
+		} else if r.Lookup != nil {
+			device, allowed := r.Lookup(peer)
+			if !allowed {
+				break
+			}
+			head, row, err = r.Store.Read(ref, device)
+		} else {
+			break
+		}
 		if err != nil {
 			break
 		}
@@ -124,6 +159,14 @@ func (c *Client) Publish(ctx context.Context, row Record) (Checkpoint, error) {
 	var head Checkpoint
 	err := c.post(ctx, publishPath, row, &head)
 	return head, err
+}
+
+func (c *Client) UpdateRoster(ctx context.Context, row SignedRoster) (DirectoryHead, error) {
+	var head DirectoryHead
+	if err := c.post(ctx, rosterPath, row, &head); err != nil || head != row.Head() {
+		return DirectoryHead{}, ErrDenied
+	}
+	return head, nil
 }
 
 // Fetch returns encrypted data. Before use, require the signed permit's head

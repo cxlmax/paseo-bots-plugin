@@ -72,6 +72,7 @@ type Executor struct {
 	ApprovalSigner ed25519.PublicKey
 	Identity       *age.HybridIdentity
 	Receipts       string
+	Observations   *Journal
 	Targets        map[ID]string
 	Roots          *x509.CertPool
 	Current        Current
@@ -130,6 +131,9 @@ func (e *Executor) Health(ctx context.Context, binding Binding, signed SignedPer
 	defer cancel()
 	head, record, err := e.Current(ctx, binding, p.Head.Reference)
 	if err != nil || head != p.Head {
+		return 0, ErrDenied
+	}
+	if e.Observations != nil && e.Observations.Observe(p.Head, record) != nil {
 		return 0, ErrDenied
 	}
 	value, err := openCurrent(head, record, e.RecordSigner, e.Identity)
