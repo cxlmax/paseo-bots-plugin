@@ -56,10 +56,30 @@ func (p Permit) valid(now int64) bool {
 }
 
 func ApproveHealth(p Permit, signer ed25519.PrivateKey) (SignedPermit, error) {
+	return approve(p, canonical(permitDomain, p), signer)
+}
+
+// ApproveHealthAt binds a request to the current service registry entry.
+// Use it for mutable registries where an ID could later name another URL.
+func ApproveHealthAt(p Permit, destination string, signer ed25519.PrivateKey) (SignedPermit, error) {
+	if _, err := healthEndpoint(destination); err != nil {
+		return SignedPermit{}, err
+	}
+	return approve(p, healthMessage(p, destination), signer)
+}
+
+func healthMessage(p Permit, destination string) []byte {
+	return canonical("paseo/vault/health/v2", struct {
+		Permit      Permit
+		Destination string
+	}{p, destination})
+}
+
+func approve(p Permit, message []byte, signer ed25519.PrivateKey) (SignedPermit, error) {
 	if len(signer) != ed25519.PrivateKeySize || !p.valid(time.Now().Unix()) {
 		return SignedPermit{}, ErrDenied
 	}
-	return SignedPermit{Permit: p, Signature: ed25519.Sign(signer, canonical(permitDomain, p))}, nil
+	return SignedPermit{Permit: p, Signature: ed25519.Sign(signer, message)}, nil
 }
 
 // Current returns only a freshly authenticated head and the caller's current
@@ -74,6 +94,8 @@ type Executor struct {
 	Receipts       string
 	Observations   *Journal
 	Targets        map[ID]string
+	SSHHosts       map[ID]SSHHost
+	Databases      map[ID]Database
 	Roots          *x509.CertPool
 	Current        Current
 }
@@ -115,35 +137,85 @@ func proxy(req *http.Request) (*url.URL, error) {
 // An ambiguous transport result requires a new approval. The output excludes
 // response text, headers and underlying errors, which can contain credentials.
 func (e *Executor) Health(ctx context.Context, binding Binding, signed SignedPermit) (int, error) {
-	p := signed.Permit
-	if e.Identity == nil || e.Current == nil || !filepath.IsAbs(e.Receipts) ||
-		len(e.ApprovalSigner) != ed25519.PublicKeySize || e.ApprovalSigner.Equal(e.RecordSigner) ||
-		!p.valid(time.Now().Unix()) || p.Binding != binding || p.Device != Fingerprint(e.Identity.Recipient()) ||
-		!ed25519.Verify(e.ApprovalSigner, canonical(permitDomain, p), signed.Signature) {
+	return e.health(ctx, binding, signed, e.Targets[binding.Target], canonical(permitDomain, signed.Permit))
+}
+
+// HealthAt accepts only approvals for the exact URL registered on this device.
+func (e *Executor) HealthAt(ctx context.Context, binding Binding, signed SignedPermit) (int, error) {
+	destination := e.Targets[binding.Target]
+	return e.health(ctx, binding, signed, destination, healthMessage(signed.Permit, destination))
+}
+
+func healthEndpoint(destination string) (*url.URL, error) {
+	endpoint, err := url.Parse(destination)
+	if err != nil || endpoint.Scheme != "https" || endpoint.Hostname() == "" || endpoint.User != nil ||
+		endpoint.EscapedPath() != "/health" || endpoint.RawQuery != "" || endpoint.ForceQuery || strings.Contains(destination, "#") {
+		return nil, ErrDenied
+	}
+	return endpoint, nil
+}
+
+func (e *Executor) health(ctx context.Context, binding Binding, signed SignedPermit, destination string, message []byte) (int, error) {
+	endpoint, err := healthEndpoint(destination)
+	if err != nil {
 		return 0, ErrDenied
 	}
-	endpoint, err := url.Parse(e.Targets[p.Target])
-	if err != nil || endpoint.Scheme != "https" || endpoint.Hostname() == "" || endpoint.User != nil ||
-		endpoint.EscapedPath() != "/health" || endpoint.RawQuery != "" || endpoint.ForceQuery || endpoint.Fragment != "" {
-		return 0, ErrDenied
+	var status int
+	err = e.execute(ctx, binding, signed, message, "api", func(ctx context.Context, value Value) error {
+		var err error
+		status, err = e.requestHealth(ctx, endpoint, value)
+		return err
+	})
+	return status, err
+}
+
+// The callback is private to the service. Every protocol shares a single
+// replay namespace and the same two live assignment and roster checks.
+func (e *Executor) execute(ctx context.Context, binding Binding, signed SignedPermit, message []byte, kind string, run func(context.Context, Value) error) error {
+	p := signed.Permit
+	if ctx.Err() != nil || e.Identity == nil || e.Current == nil || !filepath.IsAbs(e.Receipts) ||
+		len(e.ApprovalSigner) != ed25519.PublicKeySize || e.ApprovalSigner.Equal(e.RecordSigner) ||
+		!p.valid(time.Now().Unix()) || p.Binding != binding || p.Device != Fingerprint(e.Identity.Recipient()) ||
+		!ed25519.Verify(e.ApprovalSigner, message, signed.Signature) {
+		return ErrDenied
 	}
 	ctx, cancel := context.WithDeadline(ctx, time.Unix(p.Expires, 0))
 	defer cancel()
 	head, record, err := e.Current(ctx, binding, p.Head.Reference)
 	if err != nil || head != p.Head {
-		return 0, ErrDenied
+		return ErrDenied
 	}
 	if e.Observations != nil && e.Observations.Observe(p.Head, record) != nil {
-		return 0, ErrDenied
+		return ErrDenied
 	}
 	value, err := openCurrent(head, record, e.RecordSigner, e.Identity)
 	if err != nil {
-		return 0, ErrDenied
+		return ErrDenied
 	}
 	defer clear(value.Secret)
-	if value.Target != p.Target || value.Kind != "api" || ctx.Err() != nil {
-		return 0, ErrDenied
+	if value.Target != p.Target || value.Kind != kind || ctx.Err() != nil {
+		return ErrDenied
 	}
+	name := filepath.Join(e.Receipts, hex.EncodeToString(p.Request[:]))
+	file, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return ErrDenied
+	}
+	synced := file.Sync()
+	if file.Close() != nil || synced != nil || !p.valid(time.Now().Unix()) || ctx.Err() != nil {
+		return ErrDenied
+	}
+	// The operation also checks the live binding immediately before execution.
+	latest, _, err := e.Current(ctx, binding, p.Head.Reference)
+	if err != nil || latest != head || ctx.Err() != nil || !p.valid(time.Now().Unix()) {
+		return ErrDenied
+	}
+	call, stop := context.WithTimeout(ctx, 8*time.Second)
+	defer stop()
+	return run(call, value)
+}
+
+func (e *Executor) requestHealth(ctx context.Context, endpoint *url.URL, value Value) (int, error) {
 	for _, b := range value.Secret {
 		if b < 33 || b > 126 {
 			return 0, ErrDenied
@@ -153,25 +225,18 @@ func (e *Executor) Health(ctx context.Context, binding Binding, signed SignedPer
 	if err != nil {
 		return 0, ErrDenied
 	}
-	name := filepath.Join(e.Receipts, hex.EncodeToString(p.Request[:]))
-	file, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	route, err := proxy(req)
 	if err != nil {
-		return 0, ErrDenied
-	}
-	synced := file.Sync()
-	if file.Close() != nil || synced != nil || !p.valid(time.Now().Unix()) || ctx.Err() != nil {
-		return 0, ErrDenied
-	}
-	// The operation also checks the live binding immediately before execution.
-	latest, _, err := e.Current(ctx, binding, p.Head.Reference)
-	if err != nil || latest != head || ctx.Err() != nil {
-		return 0, ErrDenied
+		return 0, ErrTargetProxy
 	}
 	transport := &http.Transport{Proxy: proxy, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: e.Roots}, DisableKeepAlives: true}
 	client := &http.Client{Transport: transport, Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	req.Header.Set("Authorization", "Bearer "+string(value.Secret))
 	response, err := client.Do(req)
 	if err != nil {
+		if route != nil && ctx.Err() == nil {
+			return 0, ErrTargetProxy
+		}
 		return 0, ErrDenied
 	}
 	defer response.Body.Close()

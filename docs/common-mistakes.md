@@ -1,5 +1,9 @@
 # Common mistakes
 
+## Reusing an approval after a destination changes
+
+A target ID can outlive the URL, SSH host key or database certificate stored under it. Sign the exact registered destination and fixed operation. Reconstruct both at execution time and reject a changed registration before opening the connection. Check the service identity during the handshake and discard server output. In `deploy/credential-vault`, run `TestApprovedHealthDestination`, `TestControlledSSHStatus` and the isolated `TestPostgreSQLReadOnly` from the Agent guide. Change the destination under the same ID, replay the permit and substitute a certificate. Only the original approved operation may reach the service.
+
 ## Counting a network error as a successful revocation
 
 An unavailable receiver and a denied reader both stop an operation. A failed request alone cannot prove that the service revoked access. Record a refusal only after an authenticated response from the intended service. Classify connection failures, proxy failures and malformed replies independently and discard raw errors. In `deploy/credential-vault`, run `go test -run 'TestAuthenticatedRelay|TestRelayRejectingProxy'`. Check a rejected reader, a disconnected receiver and a proxy that returns 403 before TLS reaches the destination.
