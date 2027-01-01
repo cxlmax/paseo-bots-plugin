@@ -30,6 +30,12 @@ import (
 
 func checkFixture(t *testing.T, value Value) (*Executor, Permit, ed25519.PrivateKey) {
 	t.Helper()
+	e, permit, approver, _ := signedCheckFixture(t, value)
+	return e, permit, approver
+}
+
+func signedCheckFixture(t *testing.T, value Value) (*Executor, Permit, ed25519.PrivateKey, ed25519.PrivateKey) {
+	t.Helper()
 	writer, reader, recovery := device(t), device(t), device(t)
 	pub, signer := signingKeys(t)
 	authority, approver := signingKeys(t)
@@ -48,7 +54,7 @@ func checkFixture(t *testing.T, value Value) (*Executor, Permit, ed25519.Private
 			}
 			return head, row, nil
 		}}
-	return e, p, approver
+	return e, p, approver, signer
 }
 
 func keyPEM(t *testing.T, key any) []byte {

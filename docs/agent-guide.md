@@ -204,6 +204,14 @@ The plugin refreshes the session, task assignment, scope grant and reference bef
 
 Run `tests/credentials.test.mjs`, `tests/team-continuity.test.mjs` and `tests/kc-replica.mjs` for controlled Claude and unknown-provider sessions, scheduler and event runs, delegation, local and remote Team assignments and KC publication. With Node dependencies installed, set `PASEO_VAULT_PLUGIN_CHECK=1` and run `go test -run '^TestPluginHealth$' -count=2 .` in `deploy/credential-vault`. The Go test drives the plugin through private inherited pipes, checks a synthetic HTTPS service, then inspects the tool exchange, simulated timeline, extraction path, KC files, package manifest, receipts and process output. Confirm one downstream request, zero extractor calls and a rejected replay. Live provider traffic and native owner confirmation require separate checks.
 
+#### Recovering a credential reference
+
+After local owner review, call `CommitLinked` on the writer with a signed record and the approved project and purpose. The encrypted head, publication and private link cursor commit together. Subsequent signed changes, including deletion and re-encryption, advance the pending state. Call `FlushLinks` on startup and after changes. Acknowledge the subscription only after KC persists the exact public reference and sequence. Check `PendingLinks` independently from the relay outbox. A failed callback keeps its sequence across restarts and allows other projects to finish. A signed deletion closes service access immediately. The corresponding public reference disappears after KC acknowledges the withdrawal.
+
+Take `BackupLinks` at the same acknowledged recovery point used for the encrypted snapshot. Keep the private companion file with the owner and pin its digest independently. On a clean replacement writer, call `RestoreLinks` with the pinned digest, signed replacement delegation and offline public root before pairing workers. Flush to the recovered KC database and compare the public sequence, deletion state and pending counts. A mismatch requires owner reconciliation. The relay rejects databases with writer link metadata.
+
+Run `TestLinkRecovery`, `TestIndependentLinkDelivery` and `TestLostWriterRecovery` in the Go module. To include the actual local MCP server, run `TestPluginHealth` with both `PASEO_VAULT_PLUGIN_CHECK=1` and `PASEO_VAULT_KC_CHECK=1` inside the KC Conda environment. Verify the repeated receipt produces one note, the active reference is searchable, deletion closes both the approved operation and KC read, and both queues are checked independently.
+
 ### Knowledge Compiler verification
 
 Verify one cold search and a separate detail read on each worker after an idle interval. The direct MCP deadline is 2.5 seconds and the proxied deadline is 8 seconds for the complete handshake. A slow startup can show a retry hint while on-demand reads remain available. Check the slow CONNECT integration case alongside denial and outage tests.

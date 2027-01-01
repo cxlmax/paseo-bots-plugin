@@ -196,6 +196,9 @@ func OpenRegistry(path string, root ed25519.PublicKey, d Delegation, floor Direc
 		state: rosterState{head: initial, retiredKeys: make(map[string]bool), retiredRecipients: make(map[Digest]bool)}}
 	err = j.db.Update(func(tx *bolt.Tx) error {
 		meta := tx.Bucket([]byte("identity-v1"))
+		if tx.Bucket(linkTargets) != nil {
+			return ErrDenied
+		}
 		registry.frozen = meta.Get(frozenKey) != nil
 		if a.Replacement != nil && !bytes.Equal(meta.Get(restoredKey), initial.Digest[:]) {
 			return ErrDenied

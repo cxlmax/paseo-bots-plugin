@@ -2,6 +2,7 @@ package credentialvault
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
@@ -55,7 +56,15 @@ func TestLostWriterRecovery(t *testing.T) {
 	}
 	row := seal(ref)
 	firstHead := push(row)
+	target := LinkTarget{Scope: "project:recovery", Purpose: "https_health"}
+	_, err = local.CommitLinked(row, target)
+	requireOK(t, err)
+	requireOK(t, local.FlushLinks(t.Context(), func(_ context.Context, link KCLink, seq uint64) bool {
+		return seq == 1 && link.State == "active"
+	}))
 	stale, err := local.RecoveryPoint(h1)
+	requireOK(t, err)
+	oldLinks, oldPin, err := local.BackupLinks(stale)
 	requireOK(t, err)
 	revoke, err := SignRoster(Roster{h1, []Enrollment{first}}, admin)
 	requireOK(t, err)
@@ -63,11 +72,25 @@ func TestLostWriterRecovery(t *testing.T) {
 	requireOK(t, err)
 	oldHead := push(seal(firstHead))
 	other := Checkpoint{Reference: Reference{Vault: ref.Vault, Entry: randomID()}}
-	deleted, err := Delete(push(seal(other)), writerKey)
+	otherRow := seal(other)
+	otherHead := push(otherRow)
+	_, err = local.CommitLinked(otherRow, target)
+	requireOK(t, err)
+	deleted, err := Delete(otherHead, writerKey)
 	requireOK(t, err)
 	terminal := push(deleted)
 	trusted, err := local.RecoveryPoint(h2)
 	requireOK(t, err)
+	_, _, err = local.BackupLinks(stale)
+	requireDenied(t, err)
+	requireDenied(t, local.FlushLinks(t.Context(), func(_ context.Context, link KCLink, seq uint64) bool {
+		return link.State == "revoked" && seq == 1
+	}))
+	links, pin, err := local.BackupLinks(trusted)
+	requireOK(t, err)
+	if bytes.Contains(links, value.Secret) {
+		t.Fatal("private value in link snapshot")
+	}
 	requireOK(t, local.Close())
 	_, err = source.FreezeForRecovery(stale)
 	requireDenied(t, err)
@@ -98,8 +121,8 @@ func TestLostWriterRecovery(t *testing.T) {
 	}
 	encoded, err := json.Marshal(backup)
 	requireOK(t, err)
-	if bytes.Contains(encoded, value.Secret) {
-		t.Fatal("plaintext backup")
+	if bytes.Contains(encoded, value.Secret) || bytes.Contains(encoded, []byte(target.Scope)) {
+		t.Fatal("private value or project in relay backup")
 	}
 	scratch := t.TempDir()
 	media := filepath.Join(scratch, "encrypted.json")
@@ -154,6 +177,30 @@ func TestLostWriterRecovery(t *testing.T) {
 	defer fresh.Close()
 	writer, err := OpenJournal(writerPath, ref.Vault, nextSigner.Public().(ed25519.PublicKey))
 	requireOK(t, err)
+	requireDenied(t, fresh.journal.RestoreLinks(links, pin, packageOut.Delegation, root))
+	requireDenied(t, writer.RestoreLinks(oldLinks, oldPin, packageOut.Delegation, root))
+	requireDenied(t, writer.RestoreLinks(links[:len(links)-1], pin, packageOut.Delegation, root))
+	requireDenied(t, writer.RestoreLinks(links, pin, original, root))
+	requireOK(t, writer.RestoreLinks(links, pin, packageOut.Delegation, root))
+	checkLinks := func(want int) {
+		t.Helper()
+		got, err := writer.PendingLinks()
+		requireOK(t, err)
+		if got != want {
+			t.Fatalf("wanted %d pending references, got %d", want, got)
+		}
+	}
+	checkLinks(1)
+	var delivered []uint64
+	requireOK(t, writer.FlushLinks(t.Context(), func(_ context.Context, link KCLink, seq uint64) bool {
+		delivered = append(delivered, seq)
+		return link.LinkTarget == target && link.State == "active"
+	}))
+	if len(delivered) != 2 || delivered[0] != 2 || delivered[1] != 3 {
+		t.Fatal("replacement lost the attempted sequence or resurrected a deletion")
+	}
+	requireOK(t, writer.RestoreLinks(links, pin, packageOut.Delegation, root))
+	checkLinks(0)
 	head, encrypted, err := writer.Read(ref.Reference, Fingerprint(next.Recipient()))
 	requireOK(t, err)
 	if head.Revision != oldHead.Revision+1 || encrypted.Manifest.Previous != oldHead.Digest || head.Generation != oldHead.Generation+1 {
@@ -207,6 +254,11 @@ func TestLostWriterRecovery(t *testing.T) {
 	_, err = writer.Reencrypt(head, nextSigner, next, spare.Recipient(), nil)
 	requireDenied(t, err)
 	requireOK(t, writer.Flush(func(row Record) (Checkpoint, error) { return fresh.publish(newTLS, row) }))
+	checkLinks(1)
+	requireOK(t, writer.FlushLinks(t.Context(), func(_ context.Context, link KCLink, seq uint64) bool {
+		return link.LinkTarget == target && link.State == "active" && seq == 4
+	}))
+	checkLinks(0)
 	observed, got, err := fresh.fetch(newReader, ref.Reference)
 	requireOK(t, err)
 	if observed != final {

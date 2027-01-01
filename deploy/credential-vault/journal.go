@@ -20,6 +20,7 @@ var outbox = []byte("publications-v1")
 type Journal struct {
 	db      *bolt.DB
 	sending sync.Mutex
+	linking sync.Mutex
 	vault   ID
 	key     ed25519.PublicKey
 }
@@ -119,10 +120,10 @@ func (j *Journal) decode(data []byte, ref Reference) (publication, error) {
 
 // Publish accepts a signature-verified change at the relay. Commit also
 // enqueues the exact bytes for delivery from the writer.
-func (j *Journal) Publish(row Record) (Checkpoint, error) { return j.store(row, false) }
-func (j *Journal) Commit(row Record) (Checkpoint, error)  { return j.store(row, true) }
+func (j *Journal) Publish(row Record) (Checkpoint, error) { return j.store(row, false, nil) }
+func (j *Journal) Commit(row Record) (Checkpoint, error)  { return j.store(row, true, nil) }
 
-func (j *Journal) store(row Record, enqueue bool) (Checkpoint, error) {
+func (j *Journal) store(row Record, enqueue bool, link *LinkTarget) (Checkpoint, error) {
 	ref := row.Manifest.Reference
 	if ref.Vault != j.vault {
 		return Checkpoint{}, ErrDenied
@@ -134,10 +135,16 @@ func (j *Journal) store(row Record, enqueue bool) (Checkpoint, error) {
 			return err
 		}
 		next, err = j.storeIn(tx, row, enqueue)
-		if err == nil && ok && !next.Deleted && task.Verified == (Checkpoint{}) && next != task.Reencrypted {
+		if err != nil {
+			return err
+		}
+		if ok && !next.Deleted && task.Verified == (Checkpoint{}) && next != task.Reencrypted {
 			return ErrReview
 		}
-		return err
+		if link != nil {
+			return bindLink(tx, next, *link)
+		}
+		return nil
 	})
 	if err != nil {
 		return Checkpoint{}, err
@@ -165,6 +172,9 @@ func (j *Journal) storeIn(tx *bolt.Tx, row Record, enqueue bool) (Checkpoint, er
 	}
 	if previous == next {
 		return next, nil
+	}
+	if !enqueue && tx.Bucket(linkTargets) != nil && tx.Bucket(linkTargets).Get(ref.Entry[:]) != nil {
+		return Checkpoint{}, ErrDenied
 	}
 	if hasRetiredReader(tx, row) {
 		return Checkpoint{}, ErrDenied
