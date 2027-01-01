@@ -214,6 +214,8 @@ Run `TestLinkRecovery`, `TestIndependentLinkDelivery` and `TestLostWriterRecover
 
 ### Knowledge Compiler verification
 
+Run `go test -v -run '^TestPrivateCredentialSurfaces$' .` from `deploy/credential-vault` in the KC Conda environment with `PASEO_VAULT_PLUGIN_CHECK=1` and `PASEO_VAULT_KC_CHECK=1`. The fixture checks four synthetic encrypted records against the writer, receiver and recovery files. Three approved public references reach KC and are read via the local MCP reader. The login record stays private. Inspect the test counts for history, tool requests, extraction calls, expanded Bot export files and marker hits. The host returns pending approval for each action. This check exercises memory visibility and export boundaries.
+
 After rebuilding a shared checkout, run `node --check server/dependencies.js` and `node --check client/dependencies.js`. Reload each isolated plugin and confirm the CLI reports `running` before starting client tests.
 
 ### Standalone project memory
