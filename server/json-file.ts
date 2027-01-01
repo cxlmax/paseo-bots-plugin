@@ -1,7 +1,9 @@
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
+import { replaceFile } from "./replace-file.mjs";
 import { createSerialQueue } from "./serial-queue.ts";
+
+export { replaceFile };
 
 export async function readJson<T>(file: string, missing: T): Promise<T> {
   try {
@@ -9,18 +11,6 @@ export async function readJson<T>(file: string, missing: T): Promise<T> {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return missing;
     throw error;
-  }
-}
-
-export async function replaceFile(draft: string, file: string) {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return await rename(draft, file);
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (process.platform !== "win32" || attempt === 5 || !["EBUSY", "EPERM", "EACCES"].includes(code ?? "")) throw error;
-      await delay(10 * 2 ** attempt);
-    }
   }
 }
 

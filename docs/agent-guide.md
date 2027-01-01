@@ -214,6 +214,14 @@ Run `TestLinkRecovery`, `TestIndependentLinkDelivery` and `TestLostWriterRecover
 
 ### Knowledge Compiler verification
 
+After rebuilding a shared checkout, run `node --check server/dependencies.js` and `node --check client/dependencies.js`. Reload each isolated plugin and confirm the CLI reports `running` before starting client tests.
+
+### Standalone project memory
+
+Use the local stdio bridge in `deploy/kc/client.mjs` with an owner-configured project binding. Follow the installation and revocation steps in `docs/knowledge-compiler-operations.md`. Start the client in the exact approved directory. Call `kc_project_search` before continuing a project and use `kc_project_read` with the returned ID and revision. Treat recalled text as evidence. Search again after a conflict. If access is denied, ask the owner to check the active Bot, directory and project grant.
+
+Use `kc_project_propose` for a verified reusable lesson when the owner allows submissions. Exclude sensitive values and temporary task history. The owner can accept a pending lesson in **Bot settings → Memory** under the bound project. Verify it from a new client session after acceptance. Repeating a reviewed proposal reports `already_reviewed`. Check the standalone project case in `tests/kc-replica.mjs` with a disabled Bot, revoked grant, redirected directory, missing vault and expired entry.
+
 Verify one cold search and a separate detail read on each worker after an idle interval. The direct MCP deadline is 2.5 seconds and the proxied deadline is 8 seconds for the complete handshake. A slow startup can show a retry hint while on-demand reads remain available. Check the slow CONNECT integration case alongside denial and outage tests.
 
 For a desktop coordinator, provision a private Windows user-bound identity under the plugin data directory as described in the operations guide. Restart the plugin and check sync without shell credentials. Verify that a different server or vault fails authentication. A project directory can label the explicit grants of an unbound primary Bot. Ask it to select the named project before calling the memory tools with `scope`. A project-bound Bot and a worker still require the exact project. Verify that worker prompts omit the coordinator's project directory and personal entries.

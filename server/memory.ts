@@ -456,9 +456,10 @@ export function createMemoryStore(root: string, legacyStore?: StoreReader, backe
       );
     }),
 
-    search: (botId: string, input: z.infer<typeof memSearchInput>) => queueFor(botId)(async () => {
-      const entries = await readEntries(botId);
-      const cache = await ensureCache(botId, entries);
+    search: (botId: string, input: z.infer<typeof memSearchInput>, allow?: (entry: Memory) => boolean) => queueFor(botId)(async () => {
+      const all = await readEntries(botId);
+      const entries = allow ? all.filter(allow) : all;
+      const cache = allow ? buildCache(entries) : await ensureCache(botId, entries);
       const ranked = scoreSearch(entries, cache, input);
       if (backend?.query && entries.length) {
         const linked = new Set(await backend.query(botId, input.query));
@@ -514,7 +515,7 @@ export function createMemoryStore(root: string, legacyStore?: StoreReader, backe
     }),
 
     upsert: (botId: string, input: z.infer<typeof memUpsertInput>, by: MemoryAuthor = "user",
-      capture?: { eventId?: string; review?: boolean; provenance?: string }): Promise<UpsertResult> => queueFor(botId)(async () => {
+      capture?: { eventId?: string; review?: boolean; provenance?: string; beforeSave?: () => Promise<void> }): Promise<UpsertResult> => queueFor(botId)(async () => {
       const entries = await readEntries(botId);
       if (capture?.eventId) {
         const found = entries.find(entry => entry.eventId === capture.eventId);
@@ -596,6 +597,7 @@ export function createMemoryStore(root: string, legacyStore?: StoreReader, backe
       };
       if (previous) entries[index] = entry;
       else entries.unshift(entry);
+      await capture?.beforeSave?.();
       await saveEntries(botId, entries);
       return { status: "applied", entry };
     }),

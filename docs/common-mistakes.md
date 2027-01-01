@@ -62,6 +62,8 @@ The Windows desktop daemon can start without its CLI directory on PATH. A missin
 
 ## Rebuilding large dependency graphs on every plugin load
 
+Several daemons can read the same generated bundle during a refresh. An interrupted in-place write may leave a full-size file containing a truncated module. Build into memory, flush a unique sibling file and publish it by rename. Run two concurrent `npm run prepare` commands while repeatedly checking both bundles with `node --check`. Reload each isolated daemon and check its plugin status.
+
 Paseo checks imports and bundles both entry points when loading a directory plugin. Direct runtime imports of a large SDK, mail client or parser can bring hundreds of files back into that work. Re-export the required values through the corresponding client or server dependency entry point. Keep type imports separate, keep host modules external and preserve the SDK's protocol validation.
 
 Run `npm run prepare` and `node --test tests/plugin-build.test.mjs` to check both input budgets and the server size. For timing, run the installed host's `compileDirectoryPlugin` on clean production installs in fresh processes. Compare wall time and CPU time on the same machine. Measure preparation separately.

@@ -1,7 +1,9 @@
-import { join } from "node:path";
+import { lstat, realpath } from "node:fs/promises";
+import { isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { memory, memUpsertInput, sharedScope, type Memory } from "../shared/bots.ts";
 import { knowledgeConfig, knowledgeRpc, type KnowledgeConfig, type KnowledgeStatus } from "../shared/knowledge.ts";
+import { projectBindings, projectMemoryRpc, projectSummary, type ProjectRequest, type ProjectResponse } from "../shared/project-memory.ts";
 import { createJsonStore, readJson, writeJson } from "./json-file.ts";
 import { createMemoryStore } from "./memory.ts";
 import { checkVault, createVault, digest, localTool, sensitive } from "./knowledge-vault.ts";
@@ -152,14 +154,75 @@ export async function createKnowledge(root: string, store: Store, signal: AbortS
     }));
   }
 
-  async function propose(owner: string, note: z.infer<typeof memUpsertInput>, provenance: string) {
+  async function propose(owner: string, note: z.infer<typeof memUpsertInput>, provenance: string, beforeSave?: () => Promise<void>) {
     if (sensitive(JSON.stringify(note))) throw Error("KC_SECRET");
     const eventId = digest(JSON.stringify([owner, provenance, note.l2]));
     const result = await runtime.memoryStore.upsert(owner, {
       category: note.category, l0: note.l0, l1: note.l1, l2: note.l2, tags: note.tags, entities: note.entities,
       reason: note.reason, mode: "add",
-    }, "bot", { eventId, review: true, provenance });
-    return { status: "pending_review", id: result.status === "applied" ? result.entry.id : undefined };
+    }, "bot", { eventId, review: true, provenance, beforeSave });
+    if (result.status !== "applied") throw Error("MEMORY_CONFLICT");
+    const pending = result.entry.archived && result.entry.tags.includes("review");
+    return { status: pending ? "pending_review" as const : "already_reviewed" as const, id: result.entry.id };
+  }
+
+  async function projectAccess({ directory, binding, command }: ProjectRequest) {
+    if (!config.enabled || signal.aborted || !isAbsolute(directory) || /^[\\/]{2}/.test(directory)) throw Error("KC_DENIED");
+    const file = join(root, "knowledge-clients.json");
+    const info = await lstat(file);
+    if (!info.isFile() || info.size > 512 * 1024) throw Error("KC_DENIED");
+    const bindings = projectBindings.parse(await readJson(file, []));
+    const matches = bindings.filter(item => item.binding === binding);
+    const project = matches[0];
+    if (matches.length !== 1 || !project || project.directory !== directory ||
+        (command.tool === "kc_project_propose" && !project.allowProposals) ||
+        !(await lstat(directory)).isDirectory() || await realpath(directory) !== directory) throw Error("KC_DENIED");
+    const bot = await store.get(project.botId);
+    if (!bot || bot.archivedAt || !bot.memoryEnabled ||
+        !ownerScopes(project.botId, bot.memoryScopes, bot.projectId).includes(project.scope)) throw Error("KC_DENIED");
+    return project;
+  }
+
+  async function projectClient(request: ProjectRequest): Promise<ProjectResponse> {
+    const denied = { status: "denied" } as const;
+    const parsed = projectMemoryRpc.input.safeParse(request);
+    if (!parsed.success || sensitive(JSON.stringify(parsed.data.command.input))) return denied;
+    const { binding, command } = parsed.data;
+    const project = await projectAccess(parsed.data).catch(() => undefined);
+    if (!project) return denied;
+    const { scope, botId } = project;
+    // An owner can remove the binding or archive the Bot during a tool call.
+    async function recheck() {
+      const current = await projectAccess(request).catch(() => undefined);
+      if (current?.scope !== scope || current.botId !== botId) throw Error("KC_DENIED");
+    }
+    try {
+      if (command.tool === "kc_project_propose") {
+        const { category, title, detail } = command.input;
+        const { status } = await propose(scope, { category, l0: title, l2: detail }, "client:" + digest(binding), recheck);
+        return { status };
+      }
+      const allowed = (entry: Memory) => available(entry) && !entry.eventId?.startsWith("credential:") &&
+        !sensitive(JSON.stringify([entry.uri, entry.l0, entry.l1, entry.l2]));
+      if (command.tool === "kc_project_search") {
+        const hits = await runtime.memoryStore.search(scope, {
+          query: command.input.query, detailLevel: "l1", limit: command.input.limit ?? 5,
+        }, allowed);
+        await recheck();
+        return { status: "found", scope, results: hits.results.map(hit => projectSummary.parse(hit)) };
+      }
+      const { entry } = await runtime.memoryStore.read(scope, { target: command.input.id });
+      await recheck();
+      if (!allowed(entry) || entry.id !== command.input.id) return denied;
+      if (entry.revision !== command.input.revision) return { status: "conflict" };
+      return { status: "read", scope, entry: { ...projectSummary.parse(entry), l2: entry.l2 } };
+    } catch (error) {
+      const code = error instanceof Error ? error.message : "";
+      if (code === "MEMORY_CONFLICT" || code === "KC_STALE") return { status: "conflict" };
+      if (code === "KC_PROXY") return { status: "proxy_error" };
+      if (/^(?:MEMORY_NOT_FOUND|KC_DENIED|KC_SECRET|KC_AUTH|KC_FORGOTTEN)$/.test(code)) return denied;
+      return { status: "offline" };
+    }
   }
 
   async function answerMemberQuery(member: MemberContext & { query: unknown }) {
@@ -250,6 +313,7 @@ export async function createKnowledge(root: string, store: Store, signal: AbortS
       await runtime.memoryStore.linkCredential(value, sequence);
     }),
     handle: (input: z.infer<typeof knowledgeRpc.input>) => serialized(() => handle(input)),
+    projectClient: (request: ProjectRequest) => serialized(() => projectClient(request)),
     scopes, prompt, revoke, propose, status, worker, authorized, issueGrants, answerMemberQuery,
     async owner(id: string, scope?: string) {
       if (!scope) return id;

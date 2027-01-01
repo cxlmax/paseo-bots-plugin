@@ -47,6 +47,7 @@ import { credentialPanel, credentialsRpc } from "./shared/credentials";
 import { digest } from "./server/knowledge-vault";
 import { dispatchBinding, installDispatchMemory } from "./server/dispatch-memory";
 import { knowledgeRpc, type KnowledgeStatus } from "./shared/knowledge";
+import { projectMemoryRpc } from "./shared/project-memory";
 import { sharedScope } from "./shared/bots";
 import type { MemberContext } from "./server/team-queries";
 import { EXTRACTOR_METADATA_KEY, extractTurnMemories } from "./server/memory-extractor";
@@ -1485,6 +1486,12 @@ export default function contribute(server: PluginServerContext) {
     } catch {
       return credentialPanel.parse({ state: "failed" });
     }
+  });
+
+  server.handle(projectMemoryRpc, async input => {
+    const result = await (await knowledge).projectClient(input);
+    if (result.status === "pending_review") notify();
+    return result;
   });
 
   server.handle(knowledgeRpc, async (input, { paseo }) => {

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, mkdir, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -586,6 +586,100 @@ test("the replica exposes only the approved reference and removes the revoked pr
   for (const encoding of ["utf8", "base64", "base64url", "hex"]) {
     assert.ok(!JSON.stringify([response, detail, result, source]).includes(Buffer.from(sentinel).toString(encoding)));
   }
+});
+
+test("standalone project clients recheck access and expose only approved current revisions", async t => {
+  const root = await realpath(await disposable(t));
+  const directory = join(root, "project");
+  const vault = join(root, "vault");
+  const file = join(root, "knowledge-clients.json");
+  await mkdir(directory);
+  await mkdir(vault);
+  const script = (await exec(python, ["-B", "-c", "import scripts.mcp_stdio as s; print(s.__file__)"])).stdout.trim();
+  const config = { enabled: true, vault, python, script, server: "" };
+  await writeFile(join(root, "knowledge.json"), JSON.stringify(config));
+  const bot = { id: "primary", projectId: "巡查", memoryEnabled: true, memoryScopes: [scope] };
+  const store = { get: async id => id === bot.id ? bot : undefined };
+  const binding = randomUUID();
+  const policy = { binding, directory, botId: bot.id, scope };
+  const allow = { ...policy, allowProposals: true };
+  const bind = (...rows) => writeFile(file, JSON.stringify(rows));
+  const start = async () => {
+    const controller = new AbortController();
+    t.after(() => controller.abort());
+    return { controller, service: await createKnowledge(root, store, controller.signal) };
+  };
+  let { controller, service } = await start();
+  const search = { tool: "kc_project_search", input: { query: "orchard" } };
+  const proposal = { tool: "kc_project_propose", input: {
+    category: "rules", title: "Orchard preview", detail: "Check orchard row numbers before export.",
+  } };
+  const call = (command = search, options = {}) => service.projectClient({ binding, directory, command, ...options });
+  const read = ({ id, revision }) => call({ tool: "kc_project_read", input: { id, revision } });
+  const denied = { status: "denied" };
+  assert.deepEqual(await call(), denied);
+  for (const rows of [[allow, allow], [{ ...allow, scope: "personal:owner" }], [{ ...allow, scope: "project:other" }]]) {
+    await bind(...rows);
+    assert.deepEqual(await call(), denied);
+  }
+  await bind(policy);
+  assert.deepEqual(await call(proposal), denied);
+  assert.deepEqual(await call(search, { directory: root }), denied);
+  assert.deepEqual(await call(search, { binding: randomUUID() }), denied);
+  assert.deepEqual(await call(search, { scope }), denied);
+  assert.deepEqual(await call({ ...search, input: { query: "orchard", scope: "personal:owner" } }), denied);
+  await bind(allow);
+  assert.deepEqual(await call({ ...proposal, input: { ...proposal.input, detail: "password=example-disabled" } }), denied);
+  const submit = () => call(proposal);
+  for (const result of await Promise.all([submit(), submit()])) assert.deepEqual(result, { status: "pending_review" });
+  const list = () => service.memory.listEntries(scope, { includeArchived: true });
+  const queue = await list();
+  assert.equal(queue.length, 1);
+  const [draft] = queue;
+  assert.ok(draft.archived && draft.tags.includes("review"));
+  assert.deepEqual(await read(draft), denied);
+  assert.deepEqual(await call(), { status: "found", scope, results: [] });
+  const { entry } = await service.memory.upsert(scope, { ...draft, mode: "update", tags: [] });
+  controller.abort();
+  assert.deepEqual(await call(), denied);
+  ({ controller, service } = await start());
+  assert.equal((await call()).results[0].revision, 2);
+  assert.deepEqual(await read(draft), { status: "conflict" });
+  const detail = await read(entry);
+  assert.equal(detail.entry.l2, proposal.input.detail);
+  assert.deepEqual(Object.keys(detail.entry).sort(), ["category", "id", "l0", "l1", "l2", "revision", "updatedAt", "uri"]);
+  assert.deepEqual(await submit(), { status: "already_reviewed" });
+  assert.equal((await list()).length, 1);
+  await service.linkCredential({ scope, ref: randomBytes(16).toString("hex"), purpose: "https_health", state: "active" }, 1);
+  const link = (await list()).find(item => item.eventId.startsWith("credential:"));
+  assert.deepEqual(await read(link), denied);
+  assert.deepEqual((await call({ ...search, input: { query: "https health" } })).results, []);
+  const expired = await service.memory.upsert(scope, { category: "rules", l2: "Orchard seasons", expiresAt: new Date(1).toISOString() });
+  assert.deepEqual(await read(expired.entry), denied);
+  assert.equal((await call()).results.length, 1);
+  bot.memoryEnabled = false;
+  assert.deepEqual(await read(entry), denied);
+  bot.memoryEnabled = true;
+  bot.archivedAt = new Date().toISOString();
+  assert.deepEqual(await call(), denied);
+  delete bot.archivedAt;
+  bot.memoryScopes = [];
+  assert.deepEqual(await call(), denied);
+  bot.memoryScopes = [scope];
+  const original = service.memory.search;
+  service.memory.search = async (...args) => {
+    const result = await original(...args);
+    await bind();
+    return result;
+  };
+  assert.deepEqual(await call(), denied);
+  service.memory.search = original;
+  await bind(allow);
+  await rename(vault, join(root, "offline"));
+  assert.deepEqual(await call(), { status: "offline" });
+  await rename(directory, join(root, "old"));
+  await symlink(join(root, "old"), directory, process.platform === "win32" ? "junction" : "dir");
+  assert.deepEqual(await call(), denied);
 });
 
 test("a missing vault or redirected scope fails closed before a read or write", async t => {
